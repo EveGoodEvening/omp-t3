@@ -29,7 +29,9 @@ omp-t3
 
 ### Scheme C: Management & Helper Flags
 Helper flags handled locally without launching a persistent RPC daemon:
-- `omp-t3 --version`: Prints the **Pi base version** on line 1 (what T3's provider gate parses: first `\d+\.\d+\.\d+` token, must be >= `MINIMUM_PI_VERSION` 0.80.5) and the full shim identity on line 2. Derived purely from `package.json` (`<pi>-<iter>` scheme, e.g. `1.3.0-1` -> prints `1.3.0` then `omp-t3 1.3.0-1 (Pi-compatible shim)`). Offline and instant (T3's probe timeout is 4s). No other version-shaped token may appear in the output.
+- `omp-t3 --version`, `-v`: By default, prints the package's Pi base as a bare triplet on line 1 and the full shim identity on line 2. For package version `1.3.0-1`, the lines are `1.3.0` and `omp-t3 1.3.0-1 (Pi-compatible shim)`. T3 parses the first `\d+\.\d+\.\d+` token for its provider gate and Pi update comparison.
+  - Only `OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1` substitutes a bare `9999.0.0` first line and adds a synthetic/manual-maintenance label; the full identity remains package-derived. This is not the installed, latest, or tested version of Pi or OMP. Unset, empty, `0`, and all other values preserve the exact default output. A malformed package version still fails with exit 1.
+  - Neither form launches subprocesses, looks up releases, or writes state. T3 still performs its own Pi release lookup. After a successful fresh probe in opt-in mode, the known comparator suppresses `behind_latest` for a valid latest Pi release at or below `9999.0.0`, including equality. A higher latest release can produce a new offer. An already-posted update-result pill is separate from fresh candidates and may need its own dismissal. The synthetic token can alter or fail compatibility classification; this is not an update lock and does not transfer update ownership. See the [per-instance setup and rollback](../../../README.md#hide-the-upstream-pi-update-notice-for-this-shim).
 - `omp-t3 --help`: Prints usage instructions and T3 Code configuration guide.
 - `omp-t3 --setup-symlink`: Creates symlink `~/.pi/agent/sessions` -> `~/.omp/agent/sessions` for historical usage dashboard discovery.
 - `omp-t3 --check`: Verifies `omp` binary in PATH, runs test model extraction, and validates compatibility.
@@ -43,7 +45,7 @@ When the environment variable holds a plain decimal positive integer N (`/^\d+$/
 
 `package.json` version = `<pi-major>.<pi-minor>.<pi-patch>-<iteration>` (npm-legal encoding of the 4th iteration level; literal 4-segment versions are invalid semver):
 
-- Segments 1-3: the upstream **Pi** release this shim iteration targets (also what `--version` reports to T3's gate).
+- Segments 1-3: the upstream **Pi** release this shim iteration targets (the default first line of `--version`).
 - Prerelease segment: the shim's **own publish counter** (`1.3.0-1`, `1.3.0-2`, …) — iterate freely without touching the Pi base.
 - On a new Pi release: verify the shim against it, then bump the base and reset (`1.4.0-1`).
 
