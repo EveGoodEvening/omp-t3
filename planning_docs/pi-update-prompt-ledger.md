@@ -31,10 +31,11 @@
 | P | replan | 1–4 | done | Unknown trigger resolved; options judged and firm plan verified by V round two. No unhandled previous slice. |
 | V | review | 1–4 | done | Independent round two PASS @8ca81ebcf2 on all four sections, AC1–4, D10–11 and V1–3. Round-one objections remain delivery checks in C/I, not plan blockers. |
 | C | fix | 2–4 | done | [Portable consumer replay and commands](pi-update-prompt-oracle.md); stock-options sibling expectation corrected. Parent freshly prepared 18 checked sources, reran `--synthetic` offline, both pins passed including grouping and bidirectional policy. `--cli` on I is a separate green-checkpoint gate. |
-| E | review | 1,2,4 | active | Independently review the completed pinned-source replay, ownership/grouping and policy claims while the product writer is isolated. Not F or certification of the product CLI. |
+| E | review | 1,2,4 | done | Full original evidence scope re-reviewed in F round one at `d3578451c3`. E1/E2 corrections, V1–V3 and real consumer results passed; no remaining E finding. |
 | C2 | fix | 4 | done | Two evidence-guide corrections only, against the inspected runner; parent then exercised its documented `--cli` invocation. No runtime code changed. F re-reviews original E scope. |
 | I | impl | 2–4 | done | Existing local version action, current instructions and real-bin contract delivered. Parent portable `--cli` on final bytes passed both consumers (D15); outer-isolated `npm test` 437/437 + actual fixture-backed npm `check` passed (D16). |
 | F | review | 1–4 | active | Original whole-goal diff, E re-review including corrections, gate evidence and accounting. Integrate the isolated slice only when clean. |
+| I2 | fix | 3,4 | active | Resolve the exact stock T3 environment-entry/refresh actions from both pinned UI sources, distinguish a fresh candidate from a prior result, and state the finite bound in current user surfaces. Parent also enforces npm offline on both project gates. |
 
 ## Decision log (append-only)
 - D1 — Resume or create? The clean starting branch at `3cd9e31` and `planning_docs/`, `specs/` and `Reviews/` contained no Pi-update-prompt tracker/checklist. The previous selective-upstream goal closed at `bb7ced9`; it is not a version-notice plan. Create this ledger in the repository's planning directory, not a competing general integration plan. Treat the user's repeated warning as fact; the proposed latest-version reply is an option, not yet a diagnosis.
@@ -54,16 +55,19 @@
 - D14 — E @`190c896121` confirms hashed extraction, actual CLI stdout flow, grouping and policy results, but reports two genuine reproducibility/claim issues. Fix the guide, not the oracle: document the controlled curl search path; distinguish “no network needed by the replay” from isolation of a supplied program. I's author separately reports six product/contract files, 28 CLI/updater + 6 launch/RPC + 2 diagnostic tests and direct controls green. These are not yet the parent gates or F.
 - D15 — The guide now records the controlled curl path and `--cli` network-observation limit (E1/E2). Parent ran the portable `--cli` on the isolated I binary with previously pinned sources: actual default/opt-in stdout parsed as `1.5.2`/`9999.0.0` with real shim identity and explicit synthetic label. Both stock releases passed version gates and produced `110111`/`000001`, including cold/warm, equality/first-higher, grouped sibling and both policy directions. This is executed consumer-boundary evidence, not a live UI test.
 - D16 — Green implementation checkpoint in the isolated worktree: D15 real CLI oracle passed; the parent then ran gated, disposable HOME/XDG `npm test && node test/check-fixture.js "$(command -v npm)"` over the assembled tree (job `bg_2`, 437 passed, zero failed/skipped/cancelled, actual `npm run check` succeeded with fixture OMP). The diagnostic's missing deferral row is expected in a fresh HOME, not suppressed. No build/typecheck/lint script applies. Commit the six owned implementation paths and this record, then independently review before fast-forward integration. This ends the planning freeze.
+- D17 — Whole-change round one at `d3578451c3`: original E scope + E1/E2 and V1–V3 PASS, no product-code defect or Replan. Two new Fix findings: npm itself was not forced offline at `bg_2` (both npm invocations printed an update-notifier message); operator wording should identify the actual T3 controls/bound, not imply a separate Save button or that refreshing dismisses an old update *result*. `bg_2` remains a valid green run, not proof of no npm network requests. Resolve the specific Environment editor (not a generic settings text input) in both releases before changing instructions. Use the actual npm executable with `--offline --no-update-notifier` even inside the clean check fixture, without changing package management in production.
 
 ## Findings and open questions
 - Q1 (source diagnosis closed by R1): semver/health, maintenance lookup, advisory and UI are distinct. Custom `binaryPath` alone does not retarget the fixed Pi maintenance package. Broader stock extension hooks are Q3/R3.
 - Q2 (resolved, D6/D8/D10): keep real package/OMP diagnostic paths; choose an explicitly labeled, opt-in manual advisory marker rather than per-release publishing or network fetch.
 - Q3 (resolved, D10): fixed built-in Pi maintenance has neither a supported per-instance retarget nor durable per-instance dismissal; changing to ACP changes drivers/sessions. No T3 fork or global switch.
-- V1 (Fix, implemented; pending F): README distinguishes sibling advisory/target from grouped one-click; portable oracle exercises both.
-- V2 (Fix, implemented; pending F): permanent hermetic `test/cli_version.test.js` real-bin regression and separate portable actual consumer proof ran successfully.
-- V3 (Fix, implemented; pending F): current instructions verify intended `omp` first on PATH and document explicit `0` to override inherited opt-in.
-- E1 (Fix, corrected in C2; pending re-review): guide now specifies preparation's `/usr/bin:/bin` lookup.
-- E2 (Fix, corrected in C2; pending re-review): guide distinguishes offline source replay from network-unrestricted CLI execution.
+- V1 (Fix, closed in F round one): README distinguishes sibling advisory/target from grouped one-click; portable oracle exercises both.
+- V2 (Fix, closed in F round one): permanent hermetic real-bin regression and separate portable actual consumer proof verified.
+- V3 (Fix, closed in F round one): intended OMP first on PATH and explicit `0` rollback verified.
+- E1 (Fix, closed in F round one): guide specifies preparation's `/usr/bin:/bin` lookup.
+- E2 (Fix, closed in F round one): guide distinguishes offline source replay from network-unrestricted CLI execution.
+- F1 (Fix, open — parent gates): run real npm with offline and update-notifier disabled in both outer tests and the fixture-launched `npm run check`; do not infer network isolation from a disposable HOME.
+- F2 (Fix, open — I2): pin the actual existing-instance Environment add/edit and **Refresh provider status** flow; make comparison equality/first-higher and already-posted result dismissal explicit in deployed guidance.
 
 ## Iteration log
 - 1 — ASSESS/RESEARCH: create the tracker, then trace upstream and local contracts independently. Reject hard-coding today's version or changing the host before proving what the consumer reads. A native notification switch, non-semver state or version-dependent health check would change the plan.
@@ -83,3 +87,4 @@
 - 15 — FIX the evidence wording while integrating I's isolated changes with C. Reject changing the runner's trusted search path or claiming network isolation; preserve scope and re-review the original E scope with the assembled diff.
 - 16 — VERIFY C2 and the actual product output, not just S's synthetic token. Commit the evidence corrections before running the full assembled project gates; defer clean certification to F.
 - 17 — GREEN CHECKPOINT → WHOLE-CHANGE REVIEW. Commit the verified slice now, not at final handoff; judge the original diff and all corrected findings before integrating it. No pushes or host updates.
+- 18 — FIX/RE-REVIEW, no architecture change. Resolve conflicting stock-editor assumptions from actual per-instance code; tighten operator guidance and parent gate arguments. Re-review the entire original scope plus I2 before integration.
