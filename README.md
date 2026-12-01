@@ -130,8 +130,22 @@ npx omp-t3 --check
 1. Open **Settings** -> **Providers** -> **Pi**.
 2. Set **Binary Path** to the absolute path printed by `command -v omp-t3` for a global install, or `/absolute/path/to/omp-t3/bin/omp-t3` for a direct checkout. This avoids relying on the desktop app's `PATH`; make sure it is not pointing to an older installation.
 3. Leave **Arguments** blank. `omp-t3` defaults to `--mode rpc-ui` automatically.
-4. Click **Refresh** to populate your configured models.
+4. Use **Refresh provider status** in the Providers header (the refresh icon) to populate your configured models.
 5. Select your model and send a message.
+
+### Hide the upstream Pi update notice for this shim
+
+T3 compares the shim's version probe against upstream Pi releases, not installed OMP. For manual maintenance, open **Settings → Providers** on the device running the shim and select the existing Pi instance whose **Binary Path** runs `omp-t3`.
+
+1. In **Environment → Variables**, click **Add variable** if the row is absent. New rows start sensitive; use the lock icon to switch to **Plain text** before entering the name `OMPT3_SUPPRESS_PI_UPDATE_NOTICE` and value `1`. If the row already exists, change its value to `1` instead.
+2. Press Enter or leave each edited field to apply it; there is no separate Save button. Then use **Refresh provider status** in the Providers header. Leave T3's global **Check provider versions** setting unchanged.
+3. To revert, use the row's **×** button to remove it or change its value to `0`. If `1` is inherited, leave an explicit `0` in the instance instead of removing the row. Commit any value edit with Enter or by leaving the field, then refresh provider status again.
+
+T3 still looks up the latest Pi release. After a successful fresh probe, the known comparator suppresses the behind-latest advisory for this shim when the latest Pi release is at or below `9999.0.0` (including equality); a higher latest release can produce a new offer. A failed refresh can leave stale status. An already-posted update-result pill may need its own dismissal; it is not a fresh update offer.
+
+T3 may show `9999.0.0` or “supported”; the token is synthetic, not an installed version or proof of compatibility. Live compatibility policy can change, mask an incompatibility, or reject the token. Do not use this to clear a real compatibility failure. A genuine Pi sibling keeps its own advisory and target, but removing the shim from the grouped candidates can make that sibling's update clickable. This is not an update lock and does not change who owns real updates.
+
+`omp-t3 --version` still shows the full shim version. Verify `command -v omp` resolves to the intended `omp` first on `PATH` before checking or updating it. Use `omp --version` for the installed OMP version, `omp update --check` to check without installing, and `omp update` only for intentional updates on supported official installs. OMP uses `PATH` to help identify the install and may delegate to a manager or refuse; use your original manager or installer, and keep the original fork source/ref. `omp-t3 update --self` is guidance for the shim, not OMP.
 
 ---
 
@@ -190,7 +204,7 @@ The check verifies that:
 ### Protocol translation
 
 - **CLI rewrite:** Converts incoming `--mode rpc` to `--mode rpc-ui` so `omp` emits permission requests instead of suppressing them.
-- **Version reporting:** T3's provider probe runs `--version` and requires a semver >= 0.80.5. The shim versions itself as `<pi-major>.<pi-minor>.<pi-patch>-<iteration>` (e.g. `1.3.0-1`): the first three segments track the upstream Pi release it targets, the prerelease counter is the shim's own publish iteration. `--version` prints the Pi base on line 1 (what T3's gate parses) and the full identity on line 2 — fully offline and instant.
+- **Version reporting:** T3's provider probe parses the first triplet from `--version`. By default this is the package's Pi base, not an installed Pi version. The next line gives the full shim identity, including any publish iteration. The probe stays local and offline with or without the [manual-maintenance opt-in](#hide-the-upstream-pi-update-notice-for-this-shim).
 - **Settlement mapping (session mirroring):** Captures `prompt_result` status, translates `session_settled` to `agent_settled`, and preserves OMP's pending-work/wake-cycle behavior. The existing `pendingMessageCount` alias combines `queuedMessageCount` with `hasPendingAsyncWork` when the alias is absent; existing pending fields are not overwritten. Stop finalization uses the atomic contract below instead of emitting a terminal before withdrawal is acknowledged.
 - **Compaction mapping:** Renames omp's `auto_compaction_start`/`auto_compaction_end` frames (auto-compaction mid-run) to the Pi names `compaction_start`/`compaction_end`. omp's method-cascade attempts that end `skipped:true` (no result) are dropped entirely — T3 would otherwise render each as "Context compaction failed". For **manual** `/compact`, omp emits no compaction events at all (its RPC handler answers once when done), so the shim synthesizes the `compaction_start`/`compaction_end` event pair around omp's single response — giving T3 Code a live compaction card instead of silence, and keeping omp's benign "Nothing to compact (session too small)" from failing the whole turn.
 - **Session-authoritative catalog:** Forwards `get_available_models` once to the existing child, then validates the entire successful `data.models` array and projects clean entries into both `data.models` and top-level `models`. Keeps identity/provider/name, numeric context/token fields, independent reasoning, and normalized provider prefixes; strips schemas, pricing and base URLs. Request IDs retain their original type and presence, including `0`, empty strings, null and absent IDs. Live empty lists succeed; malformed catalogs produce explicit correlated errors when representable without interrupting later streaming.
@@ -294,7 +308,7 @@ This policy covers tools in OMP sessions launched through this shim. It is not a
 
 | Command | Behavior |
 |---|---|
-| `omp-t3 --version` | Prints the Pi base version on line 1 (what T3's gate parses) and the full shim identity on line 2. Package-derived, offline, instant. |
+| `omp-t3 --version`, `-v` | Prints the package's Pi base by default (or a labeled synthetic probe token with `OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1`) and the full shim identity. Offline. |
 | `omp-t3 --check` | Verifies `omp` is reachable, runs test model extraction, validates compatibility signals, and checks the session-directory link. |
 | `omp-t3 --setup-symlink` | Creates `~/.pi/agent/sessions` -> `~/.omp/agent/sessions` for T3 Code's historical usage dashboard. |
 | `omp-t3 --help` | Prints usage instructions and the T3 Code configuration guide. |
