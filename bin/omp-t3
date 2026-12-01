@@ -19,15 +19,16 @@ try {
 
 switch (parsed.action) {
   case 'version': {
-    // T3 probes the provider binary with --version and compares the first
-    // semver token of stdout against MINIMUM_PI_VERSION (0.80.5). The first
-    // three segments of our version track the upstream Pi release this shim
-    // iteration targets (`<pi>-<iter>` in package.json), so line 1 is exactly
-    // that Pi base. No other version-shaped token may appear in the output.
+    // T3 parses the first triplet for both Pi compatibility and update advice.
+    // Keep the synthetic probe opt-in separate from the installed shim identity.
     const info = shimVersionInfo();
     if (!info) process.exit(1);
-    console.log(info.piBase);
+    const manualUpdates = process.env.OMPT3_SUPPRESS_PI_UPDATE_NOTICE === '1';
+    console.log(manualUpdates ? '9999.0.0' : info.piBase);
     console.log(`omp-t3 ${info.full} (Pi-compatible shim)`);
+    if (manualUpdates) {
+      console.log('Line 1 is a synthetic probe token for manual updates, not an installed, latest, or tested Pi or OMP version.');
+    }
     process.exit(0);
     break;
   }
@@ -54,6 +55,11 @@ Commands & Flags:
   --help, -h         Show this help message
 
 Environment:
+  OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1  Report a synthetic Pi probe token for
+                                    manual updates; not an installed version.
+    Set only in this shim's T3 Pi instance Environment, then save and refresh.
+    Keep T3's global update setting; remove the variable (use 0 if inherited).
+    Not an update lock or a fix for compatibility failures.
   OMPT3_DELEGATE_TASKS=0   Skip live-tool routing. Default lifecycle filtering
                            removes only native task; delegate via T3 delegate_task.
   OMPT3_MAX_SUBAGENTS=<N>  Cap concurrent subagents at N: the shim injects
