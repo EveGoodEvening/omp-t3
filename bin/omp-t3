@@ -44,7 +44,7 @@ T3 Code Setup:
   1. Open T3 Code -> Settings -> Providers -> Pi
   2. Set "Binary Path" to: omp-t3 (or absolute path from "which omp-t3")
   3. Leave Arguments empty
-  4. Click Refresh to discover models and start chatting!
+  4. Use "Refresh provider status" in the Providers header to discover models.
 
 Commands & Flags:
   update [--self]    Self-update: reports the detected install channel and the
@@ -57,8 +57,14 @@ Commands & Flags:
 Environment:
   OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1  Report a synthetic Pi probe token for
                                     manual updates; not an installed version.
-    Set only in this shim's T3 Pi instance Environment, then save and refresh.
-    Keep T3's global update setting; remove the variable (use 0 if inherited).
+    In Settings -> Providers, select the existing Pi instance running omp-t3.
+    Under Environment -> Variables, use "Add variable" if the row is absent.
+    Switch a new row's lock to "Plain text" and enter the name and value above;
+    for an existing row, just set its value to 1.
+    Press Enter or leave each edited field, then use "Refresh provider status"
+    in the Providers header. Leave "Check provider versions" unchanged.
+    To revert, remove the row with X or set its value to 0; use explicit 0
+    if 1 is inherited. Apply any value edit and refresh provider status again.
     Not an update lock or a fix for compatibility failures.
   OMPT3_DELEGATE_TASKS=0   Skip live-tool routing. Default lifecycle filtering
                            removes only native task; delegate via T3 delegate_task.

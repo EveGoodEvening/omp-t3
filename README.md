@@ -130,14 +130,20 @@ npx omp-t3 --check
 1. Open **Settings** -> **Providers** -> **Pi**.
 2. Set **Binary Path** to the absolute path printed by `command -v omp-t3` for a global install, or `/absolute/path/to/omp-t3/bin/omp-t3` for a direct checkout. This avoids relying on the desktop app's `PATH`; make sure it is not pointing to an older installation.
 3. Leave **Arguments** blank. `omp-t3` defaults to `--mode rpc-ui` automatically.
-4. Click **Refresh** to populate your configured models.
+4. Use **Refresh provider status** in the Providers header (the refresh icon) to populate your configured models.
 5. Select your model and send a message.
 
 ### Hide the upstream Pi update notice for this shim
 
-T3 compares the shim's version probe against upstream Pi releases, not installed OMP. For manual maintenance, add `OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1` to **Environment** on the Pi instance that runs `omp-t3` (a one-time setting), then save and refresh. Leave T3's global update switch unchanged. To revert, remove the entry or set it to `0`; use explicit `0` if `1` is inherited. Save and refresh again.
+T3 compares the shim's version probe against upstream Pi releases, not installed OMP. For manual maintenance, open **Settings → Providers** on the device running the shim and select the existing Pi instance whose **Binary Path** runs `omp-t3`.
 
-T3 still fetches the latest Pi release. It may show `9999.0.0` or “supported”; the token is synthetic, not an installed version or proof of compatibility. It is finite, and live compatibility policy can change, mask an incompatibility, or reject the token. Do not use this to clear a real compatibility failure. A genuine Pi sibling keeps its own advisory and target, but removing the shim from the grouped candidates can make that sibling's update clickable. Stale offers may survive until refresh; this is not an update lock.
+1. In **Environment → Variables**, click **Add variable** if the row is absent. New rows start sensitive; use the lock icon to switch to **Plain text** before entering the name `OMPT3_SUPPRESS_PI_UPDATE_NOTICE` and value `1`. If the row already exists, change its value to `1` instead.
+2. Press Enter or leave each edited field to apply it; there is no separate Save button. Then use **Refresh provider status** in the Providers header. Leave T3's global **Check provider versions** setting unchanged.
+3. To revert, use the row's **×** button to remove it or change its value to `0`. If `1` is inherited, leave an explicit `0` in the instance instead of removing the row. Commit any value edit with Enter or by leaving the field, then refresh provider status again.
+
+T3 still looks up the latest Pi release. After a successful fresh probe, the known comparator suppresses the behind-latest advisory for this shim when the latest Pi release is at or below `9999.0.0` (including equality); a higher latest release can produce a new offer. A failed refresh can leave stale status. An already-posted update-result pill may need its own dismissal; it is not a fresh update offer.
+
+T3 may show `9999.0.0` or “supported”; the token is synthetic, not an installed version or proof of compatibility. Live compatibility policy can change, mask an incompatibility, or reject the token. Do not use this to clear a real compatibility failure. A genuine Pi sibling keeps its own advisory and target, but removing the shim from the grouped candidates can make that sibling's update clickable. This is not an update lock and does not change who owns real updates.
 
 `omp-t3 --version` still shows the full shim version. Verify `command -v omp` resolves to the intended `omp` first on `PATH` before checking or updating it. Use `omp --version` for the installed OMP version, `omp update --check` to check without installing, and `omp update` only for intentional updates on supported official installs. OMP uses `PATH` to help identify the install and may delegate to a manager or refuse; use your original manager or installer, and keep the original fork source/ref. `omp-t3 update --self` is guidance for the shim, not OMP.
 
