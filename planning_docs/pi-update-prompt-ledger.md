@@ -17,6 +17,7 @@
 ## Plan
 - Evidence and contract (firm; unreviewed): independently trace T3's actual consumer and inspect the shim, status/diagnostic contracts, existing tests and user guidance. Persist evidence; no implementation yet.
 - Remedy and verification (unknown-until(R1–R3 establish comparison, supported maintenance/notification hooks and existing interfaces); unreviewed): use stock T3's per-backend OMP check if supported end-to-end, otherwise its least invasive false-Pi-notice suppression. Form the oracle from the real consumer; validate and document manual maintenance separately.
+- Verification and user maintenance (firm; unreviewed): contrast default real CLI output with the selected provider-scoped manual/OMP mode at the two pinned T3 parser/advisory/version gates, synthetic latest `1.6.0`, `1.7.0`, cold null and warm `1.7.0`. Retain direct diagnostic and ordinary RPC proof. Document the real `omp update --check`/original installer route, no live upgrades, no host-wide edits, and a one-step revert for any mode.
 
 ## Work items
 | ID | Kind | AC | Status | Scope / evidence |
@@ -26,7 +27,7 @@
 | R3 | design | 2,3,4 | active | Independently check host-level per-instance options, supported maintenance extensions and notification controls in stock T3; propose a no-fork choice with explicit tradeoffs. |
 | S | spike | 1,2,3 | done | [Executed pinned consumer functions, revisions and reproduction recipe](pi-update-prompt-probe-proof.md). Existing real stdout, two latest releases, warm/cold latest and representative policy gates exercised. |
 | R4 | research | 3,4 | done | [OMP v18.20.0 primary-source command/ownership check](pi-update-prompt-omp-maintenance.md). Verified syntax in source; no update/check invoked on the host. |
-| P | replan | 1–4 | todo | Synthesize evidence into firm implementation and verification contract; account for unknown trigger. |
+| P | replan | 1–4 | active | Synthesize independent options with S/R4 proof. Verification is firm; remedy awaits R3. |
 | V | review | 1–4 | todo | Independently assess the resulting plan/AC before implementation. |
 | I | impl | 2–4 | todo | Deliver reviewed remedy, targeted proof and usage. |
 | F | review | 1–4 | todo | Whole-change independent review, triage, final checks and accounting. |
@@ -56,3 +57,4 @@
 - 6 — RESEARCH OMP's own maintenance instructions in parallel with R3/S instead of telling all users to use npm or guessing the native command. Actual installer dispatch or lack of a check-only mode determines instructions, not the T3 remedy.
 - 7 — EVALUATE the real consumer spike; accept the executed version/health boundary evidence, not a live UI/RPC claim. Keep a default baseline and separate opt-in proof if stock settings cannot solve this. A `broken`-policy refusal remains a real limitation, never an update success.
 - 8 — Accept R4 distributor evidence for the manual route. Prefer `omp update --check` over a home-grown registry query; leave managed/fork installs with their owner. T3's ability to retarget its own comparison remains a separate decision.
+- 9 — PLAN the independent verification/manual-maintenance section now that S and R4 passed, rather than invent another research question. Keep the implementation decision unreviewed until R3; a native option must beat a shim-only option on scope, honest diagnostics and reversibility.
