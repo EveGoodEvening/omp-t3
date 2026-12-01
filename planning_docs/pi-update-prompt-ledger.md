@@ -31,6 +31,8 @@
 | P | replan | 1–4 | done | Unknown trigger resolved; options judged and firm plan verified by V round two. No unhandled previous slice. |
 | V | review | 1–4 | done | Independent round two PASS @8ca81ebcf2 on all four sections, AC1–4, D10–11 and V1–3. Round-one objections remain delivery checks in C/I, not plan blockers. |
 | C | fix | 2–4 | done | [Portable consumer replay and commands](pi-update-prompt-oracle.md); stock-options sibling expectation corrected. Parent freshly prepared 18 checked sources, reran `--synthetic` offline, both pins passed including grouping and bidirectional policy. `--cli` on I is a separate green-checkpoint gate. |
+| E | review | 1,2,4 | active | Independently review the completed pinned-source replay, ownership/grouping and policy claims while the product writer is isolated. Not F or certification of the product CLI. |
+| C2 | fix | 4 | done | Two evidence-guide corrections only, against the inspected runner; parent then exercised its documented `--cli` invocation. No runtime code changed. F re-reviews original E scope. |
 | I | impl | 2–4 | active | Reviewed opt-in version presentation, operator documentation and hermetic real-bin regression. |
 | F | review | 1–4 | todo | Whole-change independent review, triage, final checks and accounting. |
 
@@ -49,6 +51,8 @@
 - D11 — Independent plan review at `3c810e6787`: FAIL on guardrails, not feasibility. Accept all three findings as Fix. Clarify ordinary sibling advisory/target vs aggregate driver-level action, portable final consumer proof vs the permanent offline CLI regression, and PATH ownership/inherited-variable rollback. R1–R4 and S remain evidence for what they actually covered; C extends S and corrects R3's overstatement. No implementation exists and D10's remedy is unchanged. Review this tightened plan before production work.
 - D12 — Independent plan re-check PASS @`8ca81ebcf2`; no additional findings, no implementation certified. Authorize I on the four reviewed sections; C prepares external consumer proof using disjoint evidence files/scratch only. Keep V1–V3 open until delivery and independent whole-diff review.
 - D13 — Accept [C's portable proof](pi-update-prompt-oracle.md) after the parent's fresh prepare + offline synthetic run. Both pins produced candidate bits `110111` for `1.5.2` and `000001` for `9999.0.0` over the six named latest inputs; aggregate one-click changed `none → pi`, not the sibling's own target. v0.1.13's bundled policy accepted both; representative rules refused each token independently. Commit this reproducible evidence, not a claim about I's output. No ordinary test depends on GitHub or this scratch directory.
+- D14 — E @`190c896121` confirms hashed extraction, actual CLI stdout flow, grouping and policy results, but reports two genuine reproducibility/claim issues. Fix the guide, not the oracle: document the controlled curl search path; distinguish “no network needed by the replay” from isolation of a supplied program. I's author separately reports six product/contract files, 28 CLI/updater + 6 launch/RPC + 2 diagnostic tests and direct controls green. These are not yet the parent gates or F.
+- D15 — The guide now records the controlled curl path and `--cli` network-observation limit (E1/E2). Parent ran the portable `--cli` on the isolated I binary with previously pinned sources: actual default/opt-in stdout parsed as `1.5.2`/`9999.0.0` with real shim identity and explicit synthetic label. Both stock releases passed version gates and produced `110111`/`000001`, including cold/warm, equality/first-higher, grouped sibling and both policy directions. This is executed consumer-boundary evidence, not a live UI test.
 
 ## Findings and open questions
 - Q1 (source diagnosis closed by R1): semver/health, maintenance lookup, advisory and UI are distinct. Custom `binaryPath` alone does not retarget the fixed Pi maintenance package. Broader stock extension hooks are Q3/R3.
@@ -57,6 +61,8 @@
 - V1 (Fix, open — C/I): Pi candidates are deduplicated by driver. Removing the manual-only shim from the set can make a genuine Pi sibling's update clickable. Test and document this distinction, not unchanged aggregate UI or a security lock.
 - V2 (Fix, open — C/I): the original portable excerpt stops before the candidate predicate. Require a reproducible complete consumer oracle (clean scratch preparation, not a local temp path) plus a separate hermetic real-bin regression in `npm test`.
 - V3 (Fix, open — I): verify intended OMP is first on PATH for ownership before both check and update, and override inherited opt-in with explicit `0` on rollback.
+- E1 (Fix, corrected in C2; pending re-review): guide now specifies preparation's `/usr/bin:/bin` lookup.
+- E2 (Fix, corrected in C2; pending re-review): guide distinguishes offline source replay from network-unrestricted CLI execution.
 
 ## Iteration log
 - 1 — ASSESS/RESEARCH: create the tracker, then trace upstream and local contracts independently. Reject hard-coding today's version or changing the host before proving what the consumer reads. A native notification switch, non-semver state or version-dependent health check would change the plan.
@@ -72,3 +78,6 @@
 - 11 — FIX/PLAN-REVIEW: tighten validation and operator scope after the independent FAIL; run a corrective evidence worker and an independent plan re-check. No implementation until plan PASS. Reject changing the selected token/architecture or equating a source-derived candidate with a rendered UI.
 - 12 — IMPLEMENT-SLICE following plan PASS. Delegate one production writer, preserve the normal version path and existing update ownership; parent will require real oracles and isolated project gates before committing the behavior.
 - 13 — VERIFY/COMMIT C before landing I; choose the portable replay rather than the old private scratch. Reuse its hash-verified input files for the eventual real-bin check. A mismatching real CLI candidate or a failing project gate still prevents the implementation checkpoint.
+- 14 — REVIEW C at its green commit: it executes extracted external code and is the acceptance oracle, so review provenance, isolation and actual candidate semantics independently of the product writer. Leave the final whole-diff review for the assembled candidate.
+- 15 — FIX the evidence wording while integrating I's isolated changes with C. Reject changing the runner's trusted search path or claiming network isolation; preserve scope and re-review the original E scope with the assembled diff.
+- 16 — VERIFY C2 and the actual product output, not just S's synthetic token. Commit the evidence corrections before running the full assembled project gates; defer clean certification to F.
