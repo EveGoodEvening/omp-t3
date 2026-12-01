@@ -252,7 +252,7 @@ function resolveOmpPath() {
  * the prerelease segment is the shim's own publish counter.
  *
  * T3's provider gate parses only the first `\d+\.\d+\.\d+` token of the
- * `--version` output, so we report the Pi base alone on line 1.
+ * `--version` output; the CLI uses the Pi base by default.
  * @param {string} [version] package.json version
  * @returns {{ piBase: string, iteration: string, full: string } | null}
  */
