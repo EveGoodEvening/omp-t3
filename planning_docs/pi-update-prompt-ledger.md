@@ -16,13 +16,14 @@
 
 ## Plan
 - Evidence and contract (firm; unreviewed): independently trace T3's actual consumer and inspect the shim, status/diagnostic contracts, existing tests and user guidance. Persist evidence; no implementation yet.
-- Remedy and verification (unknown-until(R1 and R2 establish comparison, maintenance configurability and existing interfaces); unreviewed): use stock T3's per-backend OMP check if supported end-to-end, otherwise its least invasive false-Pi-notice suppression. Form the oracle from the real consumer; validate and document manual maintenance separately.
+- Remedy and verification (unknown-until(R1–R3 establish comparison, supported maintenance/notification hooks and existing interfaces); unreviewed): use stock T3's per-backend OMP check if supported end-to-end, otherwise its least invasive false-Pi-notice suppression. Form the oracle from the real consumer; validate and document manual maintenance separately.
 
 ## Work items
 | ID | Kind | AC | Status | Scope / evidence |
 | --- | --- | --- | --- | --- |
-| R1 | research | 1,2,3 | active | Trace real T3 probe/comparison/availability, check source and command override support, or native suppression. |
+| R1 | research | 1,2,3 | done | [Pinned T3 source chain and version/status examples](pi-update-prompt-consumer.md); source-derived, not live UI proof. |
 | R2 | design | 1–4 | active | Inspect shim and install paths; draft AC/plan, including supported manual OMP vs shim maintenance. |
+| R3 | design | 2,3,4 | active | Independently check host-level per-instance options, supported maintenance extensions and notification controls in stock T3; propose a no-fork choice with explicit tradeoffs. |
 | P | replan | 1–4 | todo | Synthesize evidence into firm implementation and verification contract; account for unknown trigger. |
 | V | review | 1–4 | todo | Independently assess the resulting plan/AC before implementation. |
 | I | impl | 2–4 | todo | Deliver reviewed remedy, targeted proof and usage. |
@@ -32,11 +33,14 @@
 - D1 — Resume or create? The clean starting branch at `3cd9e31` and `planning_docs/`, `specs/` and `Reviews/` contained no Pi-update-prompt tracker/checklist. The previous selective-upstream goal closed at `bb7ced9`; it is not a version-notice plan. Create this ledger in the repository's planning directory, not a competing general integration plan. Treat the user's repeated warning as fact; the proposed latest-version reply is an option, not yet a diagnosis.
 - D2 — What counts as a project gate? `package.json` defines `test` and `check`, not build/typecheck/lint. Use `npm test` under a disposable HOME/XDG, then `node test/check-fixture.js "$(command -v npm)"` for the real npm `check` script with synthetic dependencies. The [prior gate record](selective-upstream-integration-ledger.md) and [independent review](selective-upstream-final-whole-review.md) establish the convention, not a pass for this tree. Use focused probe/diagnostic tests for the worker checkpoint; never run a real updater.
 - D3 — User clarification: do not fork T3; prefer checking **OMP**, but disabling the reminder is acceptable because the user updates manually. Plan diff: AC2 now explicitly ranks real, correctly targeted OMP maintenance above suppression; AC3 requires preserving manual maintenance, not a mandatory automatic OMP notice. Reject UI or policy changes affecting unrelated providers and replacing an installed-version string while leaving a Pi update command presented as OMP. R1/R2 and P/V/I/F cover the change; no items removed and no implementation exists to revert/keep.
+- D4 — [R1 evidence](pi-update-prompt-consumer.md): T3 v0.1.9/v0.1.13 launch the selected executable with `--version` and compare the first semver triplet to the Pi release; v0.1.13 can refuse a compatibility-policy `broken` triplet. `1.5.2` falls behind observed Pi `1.7.0`. Neither Pi settings schema exposes a way to retarget the fixed Pi package/update action. A bare unparseable response would break availability. Before concluding that a shim workaround is necessary, add R3: is there an end-to-end **stock host-level** facility the Pi-specific schema misses? Reject any assumption that changing displayed version alone checks OMP. R1 was already complete at clarification and its source covers the stock Pi driver; R2 was steered. No code exists or is removed; R3 refines P, not a replacement for it.
 
 ## Findings and open questions
-- Q1 (research, open; R1): Which command/output/channel and latest source determine the UI state? Is there a supported per-provider alternative to advertising a release?
+- Q1 (source diagnosis closed by R1): semver/health, maintenance lookup, advisory and UI are distinct. Custom `binaryPath` alone does not retarget the fixed Pi maintenance package. Broader stock extension hooks are Q3/R3.
 - Q2 (design, open; R2): Which callers need honest versions? Which bounded remedy survives another Pi release and offline use? No decision until tied to T3 evidence.
+- Q3 (design, open; R3): is there a user-supported no-fork maintenance override or durable per-instance dismissal outside the Pi settings schema? Prefer it to introducing a fake compatibility claim.
 
 ## Iteration log
 - 1 — ASSESS/RESEARCH: create the tracker, then trace upstream and local contracts independently. Reject hard-coding today's version or changing the host before proving what the consumer reads. A native notification switch, non-semver state or version-dependent health check would change the plan.
 - 2 — REPLAN research inputs on the user's no-fork/manual-update preference (D3); steer both investigations. Reject a parallel T3 fork and an unsolicited new updater; native retargeting must change both what is compared and what an update would run.
+- 3 — PROPOSE/RESEARCH: add an independent stock-host design pass on D3 while R2 evaluates shim-only options. Reject both a guessed sentinel and ruling out real OMP checks merely from Pi's settings. A supported override for both query and action wins.
