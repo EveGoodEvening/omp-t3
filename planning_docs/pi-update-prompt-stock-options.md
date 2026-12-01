@@ -171,7 +171,7 @@ The host's full Effect scheduling and a live UI remain separate evidence limits.
 | Cold offline/null latest | Advisory `unknown`, no behind-latest candidate; version probe still succeeds. |
 | Offline with warm cached `1.7.0` | Advisory `current`, no behind-latest candidate; do not replace the cache with null just to pass. |
 | Explicit `0`, empty, or other non-`1` value | Original real package-derived output and comparison, not suppression. |
-| Unrelated provider behind latest; genuine Pi instance without the opt-in behind latest | Their candidates/update capability remain unchanged, including Pi driver-level grouping behavior. |
+| Unrelated provider behind latest; genuine Pi sibling without the opt-in behind latest | Their own advisories and update targets stay unchanged. Driver-level grouping can change: when the manual-only shim stops being a `behind_latest` candidate, the genuine Pi sibling can become eligible for the aggregate one-click action. See the [executed candidate/grouping oracle](pi-update-prompt-oracle.md). |
 | Fake OMP/npm/gh/curl executables reject or record every invocation; no writable shim cache; opt-in `--version` | Zero dependency invocations for that version response; no version cache/state writes; real shim identity remains visible. |
 | Explicit `--check` against fake OMP version | Reports the synthetic mode separately from actual fake OMP/shim versions; failed/missing OMP stays a diagnostic failure. |
 | Controlled latest `9999.0.1` | `behind_latest` returns: deliberate counterexample establishing the bound, not an “always hidden” claim. |
