@@ -2,6 +2,7 @@
 
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
 const { SettlementTracker, outputRecords } = require('./settlement.js');
@@ -39,6 +40,7 @@ function createProxyPipeline(options) {
   let rlClient = null;
   let rlChild = null;
   let subagentSubscriptionSent = false;
+  let entryForkPrefix;
   let stopped = false;
   let transportFailed = false;
   let awaitingPromptEvidence = false;
@@ -168,6 +170,17 @@ function createProxyPipeline(options) {
         awaitingPromptEvidence = hadStop;
       }
 
+      // Pi names the first discarded user entry. OMP fork(entryId) keeps
+      // it; branch(entryId) cuts immediately before it. Tag the echoed ID
+      // so native branch calls can interleave without a pending-ID table.
+      if (request?.type === 'fork' && request.entryId !== undefined) {
+        entryForkPrefix ??= `ompt3-fork-${randomUUID()}:`;
+        request.type = 'branch';
+        request.id = entryForkPrefix + (JSON.stringify(request.id) ?? '');
+        writeChild(JSON.stringify(request) + '\n');
+        return;
+      }
+
       // 1. Notify settlement tracker of incoming turn commands; a manual
       //    compact request also synthesizes a downstream compaction_start
       //    (omp's manual compact emits no compaction events of its own).
@@ -247,6 +260,19 @@ function createProxyPipeline(options) {
       if (frame?.type === 'response' && stopController.stateRequests.has(frame.id)) {
         const projected = settlementTracker.projectStateResponse(frame);
         emit(projected || line + '\n');
+        return;
+      }
+      if (frame?.type === 'response' && frame.command === 'branch' && entryForkPrefix &&
+          typeof frame.id === 'string' && frame.id.startsWith(entryForkPrefix)) {
+        const encodedId = frame.id.slice(entryForkPrefix.length);
+        try { frame.id = encodedId ? JSON.parse(encodedId) : undefined; }
+        catch { transportFailure('invalid fork response ID from OMP'); return; }
+        frame.command = 'fork';
+        // T3 uses this exact failure to find an older checkpoint's file.
+        if (frame.success === false && frame.error === 'Invalid entry ID for branching') {
+          frame.error = 'Invalid entry ID for forking';
+        }
+        emit(JSON.stringify(frame) + '\n');
         return;
       }
       // Untagged old settlement cannot complete a newly admitted prompt before

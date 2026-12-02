@@ -60,6 +60,19 @@ test('nonzero routing and both appendices retain session/cap on the final argv',
   } finally { process.env.OMPT3_MAX_SUBAGENTS = ''; }
 });
 
+test('ordinary forks and explicit tool/extension selections still require the model guard', () => {
+  process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = 'allowed';
+  try {
+    for (const flags of [
+      ['--fork', 'source.jsonl'],
+      ['--no-extensions', '--fork', 'source.jsonl'],
+      ['--tools=task', '--no-extensions', '--no-tools', '--fork', 'source.jsonl'],
+      ['-e', 'plugin.ts', '--no-extensions', '--no-tools', '--fork', 'source.jsonl'],
+      ['--', '--no-extensions', '--no-tools', '--fork', 'source.jsonl']
+    ]) assert.ok(parseArgs(flags).delegation.requiredHook, JSON.stringify(flags));
+  } finally { process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = ''; }
+});
+
 test('empty and malformed explicit tools stay explicit in both spellings', () => {
   process.env.OMPT3_DELEGATE_TASKS = '1';
   for (const flags of [['--tools'], ['--tools', ''], ['--tools='], ['--tools', 'missing,task'], ['--tools=missing,task']]) {

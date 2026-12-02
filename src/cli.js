@@ -39,6 +39,15 @@ function appendSystemPrompt(args, text) {
   if (!found) args.push('--append-system-prompt', text);
 }
 
+// T3 strips explicit tools/extensions, then appends this suffix to its
+// short-lived history copier. Ordinary --fork and --no-extensions launches
+// can still run tools and must keep their guards.
+function isToolFreeFork(argv) {
+  return argv.at(-4) === '--no-extensions' && argv.at(-3) === '--no-tools' &&
+    argv.at(-2) === '--fork' && !!argv.at(-1) &&
+    !argv.some(arg => arg === '--' || /^(?:--tools|-t|--extension|-e|--hook|--trusted-extension)(?:=|$)/.test(arg));
+}
+
 /**
  * Parses incoming CLI arguments and translates them for OMP execution.
  * @param {string[]} argv Raw argv slice (e.g. process.argv.slice(2))
@@ -78,7 +87,8 @@ function parseArgs(argv) {
   // Rewrite arguments for OMP execution
   const rewritten = [];
   let modeFound = false;
-  const routingEnabled = process.env.OMPT3_DELEGATE_TASKS !== '0' &&
+  const toolFreeFork = isToolFreeFork(argv);
+  const routingEnabled = !toolFreeFork && process.env.OMPT3_DELEGATE_TASKS !== '0' &&
     !argv.some(arg => arg === '--tools' || arg.startsWith('--tools='));
 
   for (let i = 0; i < argv.length; i++) {
@@ -126,12 +136,17 @@ function parseArgs(argv) {
     rewritten.unshift('--mode', 'rpc-ui');
   }
 
-  // Routing is captured from original launch intent, independently of policy.
-  const modelPolicy = createSubagentPolicy();
-  appendSystemPrompt(rewritten, modelPolicy.prompt);
-  if (routingEnabled) appendSystemPrompt(rewritten, DELEGATION_POLICY);
-  const hook = subagentPolicyArgs(modelPolicy, routingEnabled);
-  rewritten.push(...hook.args);
+  // OMP refuses --no-tools with an explicit extension. The copier has
+  // nothing to delegate; do not generate or require a hook on that process.
+  let requiredHook;
+  if (!toolFreeFork) {
+    const modelPolicy = createSubagentPolicy();
+    appendSystemPrompt(rewritten, modelPolicy.prompt);
+    if (routingEnabled) appendSystemPrompt(rewritten, DELEGATION_POLICY);
+    const hook = subagentPolicyArgs(modelPolicy, routingEnabled);
+    rewritten.push(...hook.args);
+    requiredHook = hook.requiredHook;
+  }
 
   // Opt-in native concurrency overlay on the sole final launch.
   const capArgs = subagentCapArgs(process.env.OMPT3_MAX_SUBAGENTS);
@@ -140,7 +155,7 @@ function parseArgs(argv) {
   return {
     action: 'proxy',
     ompArgs: rewritten,
-    delegation: { routingEnabled, requiredHook: hook.requiredHook }
+    delegation: { routingEnabled, requiredHook }
   };
 }
 

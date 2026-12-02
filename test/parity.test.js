@@ -24,13 +24,12 @@ function startPipeline() {
   return { pipeline, clientIn, childIn, childOut, client, toChild };
 }
 
-test('FR11 pin: fork/switch_session upstream and get_entries responses cross byte-identically', async () => {
+test('whole-session fork/switch_session upstream and get_entries responses cross byte-identically', async () => {
   const { childOut, clientIn, client, toChild } = startPipeline();
 
-  // Upstream: the consumer's rollback/fork launch-state frames must reach omp
-  // exactly as sent (no translation — omp handles them natively).
+  // No entry boundary: OMP handles these natively.
   const switchSession = JSON.stringify({ type: 'switch_session', sessionPath: '/tmp/s/x.jsonl', id: 'r-1' });
-  const fork = JSON.stringify({ type: 'fork', fromSession: '/tmp/s/x.jsonl', id: 'r-2' });
+  const fork = JSON.stringify({ type: 'fork', id: 'r-2' });
   clientIn.write(switchSession + '\n');
   clientIn.write(fork + '\n');
   await new Promise((r) => setImmediate(r));
@@ -48,6 +47,35 @@ test('FR11 pin: fork/switch_session upstream and get_entries responses cross byt
   childOut.write(getEntries + '\n');
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(client.lines, [getEntries]);
+});
+
+test('Pi entry forks exclude the boundary and return the original result, command and ID', () => {
+  const { pipeline, clientIn, childOut, client, toChild } = startPipeline();
+  try {
+    const send = frame => clientIn.write(JSON.stringify(frame) + '\n');
+    const reply = (id, fields) => childOut.write(JSON.stringify({ type: 'response', command: 'branch', id, ...fields }) + '\n');
+    send({ type: 'fork', entryId: 'first-discarded', id: 't3-2' });
+    send({ type: 'fork', entryId: 'unknown', id: 0 });
+    send({ type: 'branch', entryId: 'native', id: 'other' });
+    const [cut, missing, native] = toChild.getJson();
+    assert.equal(cut.type, 'branch');
+    assert.equal(cut.entryId, 'first-discarded');
+    assert.equal(missing.type, 'branch');
+    assert.equal(missing.entryId, 'unknown');
+    assert.deepEqual(native, { type: 'branch', entryId: 'native', id: 'other' });
+    const invalid = { success: false, error: 'Invalid entry ID for branching' };
+    reply(missing.id, invalid);
+    reply(native.id, invalid);
+    reply(cut.id, { success: true, data: { cancelled: false, text: 'next prompt' } });
+    assert.deepEqual(client.getJson(), [
+      { type: 'response', command: 'fork', id: 0, success: false, error: 'Invalid entry ID for forking' },
+      { type: 'response', command: 'branch', id: 'other', ...invalid },
+      { type: 'response', command: 'fork', id: 't3-2', success: true, data: { cancelled: false, text: 'next prompt' } }
+    ]);
+    send({ type: 'fork', entryId: 'cancelled-by-extension' });
+    reply(toChild.getJson().at(-1).id, { success: true, data: { cancelled: true } });
+    assert.deepEqual(client.getJson().at(-1), { type: 'response', command: 'fork', success: true, data: { cancelled: true } });
+  } finally { pipeline.stop(); }
 });
 
 test('FR4 pipeline: hold-open notice lands in-thread and does not repeat until the state changes', async () => {

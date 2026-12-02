@@ -72,6 +72,7 @@ if (process.env.SCENARIO === 'interrupt') process.on('SIGTERM', () => {event({ty
  };
  require('node:module').syncBuiltinESMExports();
  if (args.includes('--offline')) {console.error('Unexpected offline flag');process.exit(2);}
+ if (args.includes('--no-tools') && args.includes('--extension')) {console.error('--no-tools cannot be combined with --extension');process.exit(2);}
  const idx = args.indexOf('--tools');
  const list = idx < 0 ? args.find(a=>a.startsWith('--tools='))?.slice(8) : args[idx+1];
  if (scenario === 'invalid') {console.error('Unknown tools in --tools: '+list);process.exit(2);}
@@ -188,6 +189,15 @@ for (const [label, flags, env] of [
   assert.equal(r.launches.length, 1);
   assert(r.launches[0].includes('--no-session'));
   assert(!r.launches[0].includes('--offline'));
+  assert.equal(r.status.code, 0);
+});
+
+for (const policy of ['', 'allowed']) test('restricted native fork reaches RPC without enabling tools; model policy=' + policy, async t => {
+  const flags = ['--no-extensions', '--no-tools', '--fork', '/sessions/source with spaces.jsonl'];
+  const r = await runLauncher(t, 'normal', ['--offline', ...flags], { OMPT3_SUBAGENT_ALLOWED_MODELS: policy });
+  assert.deepEqual(r.launches, [['--mode', 'rpc-ui', ...flags]]);
+  assert.match(r.stdout, /"type":"ready"/);
+  assert(r.history.some(e => e.type === 'rpc' && e.data.includes('"id":"proof"')));
   assert.equal(r.status.code, 0);
 });
 
