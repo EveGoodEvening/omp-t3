@@ -190,6 +190,8 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
     const ompArgs = parsed.ompArgs || ['--mode', 'rpc-ui'];
     adaptT3ExtensionArgs(ompArgs)
       .then(({ args, extensionPath }) => {
+        // Independent of the optional T3 MCP bridge and subagent policy.
+        args.unshift('--extension', require.resolve('../src/ask-extension.ts'));
         spawnAndProxy(args, {
           ...(extensionPath ? { t3ExtensionPath: extensionPath } : {}),
           requiredHook: parsed.delegation?.requiredHook
