@@ -28,7 +28,8 @@ test('Proxy pipeline forwards extension_ui_request downstream and extension_ui_r
     type: 'extension_ui_request',
     id: 'dlg-1',
     method: 'confirm',
-    params: { message: 'Allow bash command "rm -rf tmp"?' }
+    title: 'Allow bash?',
+    message: 'Allow this command?'
   });
   childOut.write(approvalReq + '\n');
 
@@ -42,7 +43,7 @@ test('Proxy pipeline forwards extension_ui_request downstream and extension_ui_r
   const approvalRes = JSON.stringify({
     type: 'extension_ui_response',
     id: 'dlg-1',
-    response: { confirmed: true }
+    confirmed: true
   });
   clientIn.write(approvalRes + '\n');
 

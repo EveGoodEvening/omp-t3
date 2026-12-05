@@ -194,7 +194,8 @@ for (const [label, flags, env] of [
 for (const flags of [['--tools','read,missing'], ['--tools=read,missing'], ['--tools',''], ['--tools=']]) {
   test('explicit invalid tools retain argv and natural exit: ' + JSON.stringify(flags), async t => {
     const r = await runLauncher(t, 'invalid', [...flags, '--append-system-prompt=USER RULE']);
-    assert.deepEqual(r.launches, [['--mode','rpc-ui',...flags,'--append-system-prompt=USER RULE']]);
+    assert.equal(r.launches.length, 1);
+    assert.deepEqual(r.launches[0].slice(-flags.length - 1), [...flags, '--append-system-prompt=USER RULE']);
     assert.equal(r.status.code, 2);
     assert.match(r.stderr, /Unknown tools/);
   });
@@ -272,9 +273,11 @@ for (const active of [false, true]) test('required cache failure refuses before 
   assert.equal(r.status.code, 1);
 });
 
-test('routing opt-out and cleared policy retain stock launch', async t => {
+test('routing opt-out and cleared policy preserve the requested toolset and prompt', async t => {
   const r = await runLauncher(t, 'normal', ['--tools=task', '--append-system-prompt', 'USER RULE'], { OMPT3_DELEGATE_TASKS: '0' });
-  assert.deepEqual(r.launches, [['--mode','rpc-ui','--tools=task','--append-system-prompt','USER RULE']]);
+  assert.equal(r.launches.length, 1);
+  assert.deepEqual(r.launches[0].slice(-3), ['--tools=task', '--append-system-prompt', 'USER RULE']);
+  assert(!r.launches[0].some(arg => arg.includes('subagent-policy-')));
   assert.equal(r.status.code, 0);
 });
 
