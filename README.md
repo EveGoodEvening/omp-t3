@@ -16,7 +16,7 @@ T3 Code includes a provider for upstream Pi. Pointing that provider directly at 
 
 ## Installation
 
-Requires Node.js **18 or newer**, npm, and a separately installed [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp` available on `PATH`). If installing OMP through npm, its package is `@oh-my-pi/pi-coding-agent`, not `omp`. Git is also required for cloning or Git URL installs. Installing this shim does not install OMP or T3 Code.
+Requires Node.js **20 or newer**, npm, and a separately installed [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp` on `PATH`). The OMP package on npm is `@oh-my-pi/pi-coding-agent`. Git is required for cloning or Git URL installs. Only the optional extension ledger check needs `node:sqlite`, available without flags in Node 22.13 and newer.
 
 For this fork, use a local checkout or its Git URL below. The npm registry package and Homebrew tap in the later sections are upstream distribution channels; they do **not** install this fork's unpublished changes. The executable and npm package name remain `omp-t3`, so use one global installation method at a time.
 
@@ -151,18 +151,24 @@ T3 may show `9999.0.0` or “supported”; the token is synthetic, not an instal
 
 ## Verify your environment
 
-Run the built-in diagnostic check:
+Run the built-in diagnostic in a trusted working directory with the environment you plan to use in T3.
 
 ```bash
 omp-t3 --check
 ```
 
-The check verifies that:
-- The resolved `omp` binary responds to `--version` and literal argv `models --json`.
-- Standalone discovery returns a nonempty valid catalog whose final duplicated JSONL response fits within 1,048,576 UTF-8 bytes, including newline. Empty lists, discovery/JSON/validation failures, and oversized output fail the check with nonzero exit.
-- The session directory link between `~/.pi/agent/sessions` and `~/.omp/agent/sessions` is active, allowing T3 Code's usage view to read historical token metrics.
+After checking `omp --version`, the diagnostic runs `omp models --json` once and launches this shim twice. It sends no prompt. A missing executable, failed model discovery, invalid or empty catalog, failed RPC check, or shutdown failure gives a nonzero exit code.
 
-`--check` uses its process cwd and inherited environment (including profile/config/agent-directory settings), not a running session's registry. It adds no overlay/profile flags and performs one explicit discovery, with no cache or implicit second spawn. The session link check creates directories/symlinks under HOME; use an isolated HOME for synthetic diagnostics. This is not provider/network isolation or proof that a separately launched session has the same models.
+| Launch | Required behavior |
+|---|---|
+| `--mode rpc --no-session` | Numeric protocol version, accepted subagent subscription, usable command list, settlement fields in `get_state`, a nonempty live catalog and a clean exit on stdin EOF. |
+| `--mode rpc --no-session --offline --no-extensions --no-tools` | T3 text generation reaches readiness and exits cleanly on EOF. |
+
+Each RPC launch has a shared 30-second deadline. Catalog checks measure the final JSONL response with both model lists, including the newline, against the 1,048,576-byte limit. The two launches use the working directory and inherited configuration, with automatic issue reporting disabled. Configured extensions, MCP servers and providers may run during startup. The shim consumes Pi's `--offline` hint without providing network isolation.
+
+`PI_CODING_AGENT_DIR` selects the OMP agent directory for the child, session bridge and extension ledger. It defaults to `~/.omp/agent`. Relative paths resolve from the launch directory. When appropriate, set this variable in the T3 Pi provider environment so the usage view reads these sessions directly. The shim also tries to create the legacy `~/.pi/agent/sessions` link to the selected directory's `sessions` folder. It leaves conflicting paths in place. The link and the newest matching ledger entry are advisory checks, so warnings alone allow a successful exit.
+
+The shim writes generated extensions and configuration under `$XDG_CACHE_HOME/omp-t3` (default `~/.cache/omp-t3`). It records diagnostic state under `$XDG_STATE_HOME/omp-t3` (default `~/.local/state/omp-t3`). Use scratch directories and a fake OMP for isolated checks as described in [Development](#development).
 
 ---
 
@@ -207,15 +213,15 @@ The check verifies that:
 - **Interactive questions:** OMP's native `ask` appears as answerable T3 questions, one field at a time. The question includes its surrounding text; choose a radio option, toggle checkbox options and finish, or type into a text field. For a custom choice, pick OMP's **Other** option when offered. T3 does not render the original HTML layout. Restart the Pi session after updating; a question already waiting in an old session must be asked again.
 - **Version reporting:** T3's provider probe parses the first triplet from `--version`. By default this is the package's Pi base, not an installed Pi version. The next line gives the full shim identity, including any publish iteration. The probe stays local and offline with or without the [manual-maintenance opt-in](#hide-the-upstream-pi-update-notice-for-this-shim).
 - **Settlement mapping (session mirroring):** Captures `prompt_result` status, translates `session_settled` to `agent_settled`, and preserves OMP's pending-work/wake-cycle behavior. The existing `pendingMessageCount` alias combines `queuedMessageCount` with `hasPendingAsyncWork` when the alias is absent; existing pending fields are not overwritten. Stop finalization uses the atomic contract below instead of emitting a terminal before withdrawal is acknowledged.
-- **Compaction mapping:** Renames omp's `auto_compaction_start`/`auto_compaction_end` frames (auto-compaction mid-run) to the Pi names `compaction_start`/`compaction_end`. omp's method-cascade attempts that end `skipped:true` (no result) are dropped entirely — T3 would otherwise render each as "Context compaction failed". For **manual** `/compact`, omp emits no compaction events at all (its RPC handler answers once when done), so the shim synthesizes the `compaction_start`/`compaction_end` event pair around omp's single response — giving T3 Code a live compaction card instead of silence, and keeping omp's benign "Nothing to compact (session too small)" from failing the whole turn.
+- **Compaction.** For automatic compaction, the shim drops skipped attempts and emits Pi events for actual attempts. A manual `/compact` opens one card. With OMP 19, the shim consumes the native manual lifecycle events. On a skip it forwards the response while the card is open, then closes it with the reason. On cancellation it closes the card as aborted before forwarding the response. Older OMP versions can complete the card with the response alone.
 - **Session-authoritative catalog:** Forwards `get_available_models` once to the existing child, then validates the entire successful `data.models` array and projects clean entries into both `data.models` and top-level `models`. Keeps identity/provider/name, numeric context/token fields, independent reasoning, and normalized provider prefixes; strips schemas, pricing and base URLs. Request IDs retain their original type and presence, including `0`, empty strings, null and absent IDs. Live empty lists succeed; malformed catalogs produce explicit correlated errors when representable without interrupting later streaming.
 - **No catalog substitutes:** No CLI prewarm, persisted catalog reads/writes, stale results or built-in fallback lists. Legacy `models.json` cache files are ignored, not deleted. Child failures pass unchanged, including protocol-1 overflow errors without IDs. OMP can reject a raw response before pruning; this shim does not negotiate protocol 2 or reassemble chunks. All shim-generated catalog frames must fit within 1,048,576 UTF-8 bytes including escaping, ID, envelope, both success lists and LF. Overflow yields a correlated failure with shorter or omitted error detail as needed, never truncated IDs/models. If even a minimal correlated failure cannot fit, the existing owned-transport failure path kills the direct main child and finishes nonzero after its 250 ms observation, rather than emitting an oversized or uncorrelated response.
 - **Advertised thinking options:** Every model gets a complete seven-key `thinkingLevelMap` (`off/minimal/low/medium/high/xhigh/max`). Exact strings in CLI `thinking` arrays or live RPC `thinking.efforts` self-map; every other key is null. Missing, boolean, budget-only or unknown-only capabilities advertise no effort choices, preventing T3 v0.1.9's lower-level defaults. This can hide real but unadvertised options; it does not rewrite reasoning or clamp explicit caller/role thinking options.
-- **Contract drift watchdog:** Every cleanly settled turn records the working `omp`/shim versions to `~/.local/state/omp-t3/contract-state.json`. If OMP breaks a settlement promise (e.g. stops emitting `session_settled` after announcing settlement), the shim keeps the turn alive, prints a stderr banner naming the changed side with rollback guidance, and files a rate-limited issue on GitHub with sanitized diagnostics.
+- **Settlement timeout.** The shim looks up the OMP version asynchronously once a turn begins. It records the last working version pair when it changes. If OMP announces settlement and the expected event fails to arrive within 15 seconds, the shim warns locally and synthesizes a terminal event. **Automatic GitHub reporting is enabled by default.** The watchdog can use your existing `gh` login to open an issue on `hashangit/omp-t3` containing version and platform details and the failed settlement expectation. Set `OMPT3_ISSUES=0` to keep local diagnostics and disable issue filing. This fork leaves model discovery errors out of that path.
 - **Slug normalization:** Strips redundant provider prefixes from model IDs, preventing double-slug lookups like `openrouter/openrouter/...` during model selection.
 - **Task-tool rendering:** omp's native `task` children render as ordinary tool cards, with provenance-based attribution and authoritative `get_subagents` reconciliation. Stop closes open cards and attempts one hard cancellation per live child before the atomic command. Late children proven to belong to pre-Stop calls remain cancellation candidates; a rejected prompt does not disarm this window. An accepted plain prompt does. Cancellation writes are not proof that arbitrary external tools or remote delegates stopped. Long-running delegated work belongs in T3's `delegate_task` children (openable threads) — see [AGENTS.md §Subagents](AGENTS.md) and [Limiting concurrent subagents](#limiting-concurrent-subagents).
 - **Command & skill menu:** Serves T3's `get_commands` polls from OMP's live catalog (cached from OMP's startup push, refreshed on demand): builtins like `/context`, `/stats`, `/usage`, and `/dump` appear in T3's `/` menu as extension commands, and OMP's skills (already named `skill:*`) land in T3's `$` skill menu with `source:"skill"`. OMP's richer source enum is projected onto Pi's `extension`/`prompt`/`skill` enum. When a command runs, OMP's `command_output` frames are re-emitted as rendered text inside the command-only turn — ANSI-stripped and wrapped in a fenced code block, because T3 renders assistant text as markdown (bare newlines collapse; a fence preserves omp's line-oriented bar-chart layout in monospace) — and the turn is settled from OMP's `data.agentInvoked:false` completion signal, which would otherwise hang, since local-only commands never emit `session_settled` and T3's own idle probe is suppressed once output rendered.
-- **T3 extension adaptation:** T3 injects its bundled MCP bridge as a pi extension (`--extension …/pi-t3-mcp-extension.ts` plus `T3_PI_MCP_EXTENSION_PATH`). That extension's `$name` skill inliner resolves skills through Pi's `command.sourceInfo.path`, while OMP's in-process commands expose the same file as `command.path`, so on stock OMP every prompt mentioning `$name` crashed the handler and the skill body was never inlined. The shim rewrites that one extension entry to a shim-managed copy under `~/.cache/omp-t3/` (identical source except `getCommands()` projects `command.path` into `sourceInfo.path`) and repoints `T3_PI_MCP_EXTENSION_PATH` at the copy, keeping the extension's tool-ownership identity checks working. If a T3 update changes the extension source so the known marker no longer matches, the original is passed through untouched with a stderr warning — `$name` inlining then degrades to the old crash instead of running stale adapted code. Other extensions and the `get_commands` menu projection are untouched.
+- **T3 extension adaptation.** T3 injects its Pi MCP extension. The shim writes a compatible copy to its cache and points `T3_PI_MCP_EXTENSION_PATH` there. It projects OMP skill paths to `sourceInfo.path` for skill inlining, applies the configured delegation model and checks opt-in restrictions before the MCP call. A changed skill marker produces a warning. A missing MCP client marker with a configured model policy refuses the launch.
 - **Subagent concurrency cap (opt-in):** Setting `OMPT3_MAX_SUBAGENTS=<N>` in the shim's environment atomically writes `~/.cache/omp-t3/subagent-limits-<N>.yml` (containing omp's `task: maxConcurrency: N`) and appends `--config <that file>` to every spawned omp. omp natively enforces that setting — its task-tool semaphore queues excess spawns until a slot frees — and derives the "Max N concurrent subagents" line of its own system prompt from the same key, so the lead agent is *told* the limit, not just throttled. See [Limiting concurrent subagents](#limiting-concurrent-subagents). Without the variable (or with a non-plain-integer value, warned and ignored) launches are byte-identical to before.
 - **Byte passthrough:** Unrelated streaming deltas, diffs, approvals and RPC payloads retain their JSON-line text. Top-level output inspection separates terminal records from nonterminal prefixes and applies only the bounded Stop fence.
 
@@ -255,13 +261,15 @@ Long-running delegated work does not belong in native subagents at all: per [AGE
 
 ## Delegation enforcement
 
-By default, `omp-t3` appends a generated extension after user extensions and directs delegated work to T3's `delegate_task` MCP tool. At `session_start`, `session_tree` and `before_agent_start`, it reads the live enabled names and immediately awaits replacement with only exact `task` removed. If `task` is absent it does not call the setter. Under stable registry/mount membership, other enabled custom/plugin/MCP-like tools and their top-level/mounted presentation are preserved; disabled tools are not enabled.
+On a normal tool-enabled launch, `omp-t3` appends a generated extension after user extensions and directs delegated work to T3's `delegate_task` MCP tool. At `session_start`, `session_tree` and `before_agent_start`, it reads the live enabled names and immediately awaits replacement with only exact `task` removed. If `task` is absent it does not call the setter. Under stable registry/mount membership, other enabled custom/plugin/MCP-like tools and their top-level/mounted presentation are preserved; disabled tools are not enabled.
+
+OMP 19 restricts extensions in `--no-tools` sessions. For T3's short text-generation calls, the shim skips the generated hook, interactive question extension and delegation prompt text. A configured model policy refuses a restricted launch that re-enables native `task` in an explicit `--tools` list. The spelling `--no-tools=false` selects normal tool handling.
 
 Set `OMPT3_DELEGATE_TASKS=0` to skip routing and its prompt appendix. Any original explicit `--tools` occurrence, split or equals (including empty/invalid values), also disables routing. Explicit tool arguments reach OMP unchanged; their errors and exit status are not pruned or retried. The separate opt-in model policy still blocks native `task` in these cases. User prompt appendices, session flags and native concurrency overlays remain on the sole final launch.
 
 OMP's public API replaces a complete selection; it cannot atomically subtract one tool. Concurrent out-of-band registry/activation/mount changes can lose unrelated membership or change presentation. There is no retry or universal preservation guarantee. If the filter API is missing or fails, stderr reports it and `task` may remain advertised. An independent routing-scoped `tool_call` guard still blocks native `task`, including later re-enablement, through ordinary guarded dispatch. This is routing, not a security sandbox or a guarantee about every internal/xd invocation.
 
-There is one final OMP session, no validation sessions or stock-tool fallback. Bridge adaptation and required cache writes finish before launch. The selected generated contract acknowledges its exact content-keyed identity over an owned child pipe; another generated policy-only hook cannot satisfy registration or consume the new private channel. Until then the proxy admits no client RPC and forwards no readiness/output. Missing acknowledgement or load/registration failure refuses the launch. The ten-second registration deadline remains armed after main-child exit, independent of descendant-held pipes, followed by the existing 250 ms nonzero owned-process observation. Already-written acknowledgement bytes may drain after exit; successful immediate registration/exit retains the child's numeric or ordinary terminating-signal status. The deadline is not a readiness probe: after registration, delayed readiness does not trigger a replacement launch. Installed loader/runner/API evidence covers OMP 18.20.0, not every future version or live T3.
+Ordinary RPC launches start one OMP session. Only the explicit `--check` diagnostic runs both launch shapes. Bridge adaptation and required cache writes finish before launch. The selected generated contract acknowledges its exact content-keyed identity over an owned child pipe; another generated policy-only hook cannot satisfy registration or consume the new private channel. Until then the proxy admits no client RPC and forwards no readiness/output. Missing acknowledgement or load/registration failure refuses the launch. The ten-second registration deadline remains armed after main-child exit, independent of descendant-held pipes, followed by the existing 250 ms nonzero owned-process observation. Already-written acknowledgement bytes may drain after exit; successful immediate registration/exit retains the child's numeric or ordinary terminating-signal status. The deadline is not a readiness probe: after registration, delayed readiness does not trigger a replacement launch. Installed loader/runner/API evidence covers OMP 18.20.0, not every future version or live T3.
 
 T3 owns scheduling of delegated threads. `OMPT3_MAX_SUBAGENTS` limits OMP's native tasks only; it does not cap T3 `delegate_task` children.
 
@@ -295,7 +303,7 @@ Values are comma-separated model IDs or patterns, with `*` as the only wildcard.
 
 Exact rules such as the examples above exclude aliases such as `glm-flash-latest` and variants such as `glm-5.3-flashx`, dated releases, and `:batch`. Add their exact IDs, or a deliberate wildcard, if you want them. Call `orchestrator_capabilities` to find IDs available in your T3 catalog.
 
-When either list is nonempty, the shim appends these rules to the system prompt on every launch path. A blocking OMP extension checks direct T3 delegation calls, and the adapted T3 MCP client checks again before sending `delegate_task`, including calls through registered tool handlers in scripts. Both T3 tool-name prefixes are covered. Every delegation needs a model: an explicit `target.model`, or one filled from OMP settings as described above. Unresolved, denied, or unlisted models return a tool error before a child starts. Allowed calls retain their provider, model options, and other arguments without rewriting the model.
+When either list is nonempty, the shim appends these rules to the system prompt on tool-enabled launches. A blocking OMP extension checks direct T3 delegation calls, and the adapted T3 MCP client checks again before sending `delegate_task`, including calls through registered tool handlers in scripts. Both T3 tool-name prefixes are covered. Every delegation needs a model: an explicit `target.model`, or one filled from OMP settings as described above. Unresolved, denied, or unlisted models return a tool error before a child starts. Allowed calls retain their provider, model options, and other arguments without rewriting the model.
 
 Native `task` resolves its final model internally, so the hook blocks it while either list is active and directs the agent to T3 delegation. This also applies with `OMPT3_DELEGATE_TASKS=0` or explicit `--tools=task`. Unreadable or incompatible bundled T3 extensions, or failure to write/load/register the required generated hook, refuse launch instead of silently dropping enforcement. A change only to the skill-inlining marker still allows the model guard to load, with a warning about skill inlining.
 
@@ -305,20 +313,20 @@ This policy covers tools in OMP sessions launched through this shim. It is not a
 
 ## CLI
 
-`omp-t3` handles four helper flags plus the `update` subcommand locally. It rewrites `--mode` to `rpc-ui`, consumes Pi's `--offline` startup hint, applies [delegation enforcement](#delegation-enforcement) by default, and optionally adds the `OMPT3_MAX_SUBAGENTS` config overlay. Other arguments pass through to OMP:
+Run helper flags on their own. Mixing them with launch or update arguments fails before spawning OMP or a package manager. In proxy mode the shim rewrites `--mode` to `rpc-ui`, consumes Pi's `--offline` hint, applies [delegation enforcement](#delegation-enforcement) and optionally adds the `OMPT3_MAX_SUBAGENTS` config overlay.
 
 | Command | Behavior |
 |---|---|
 | `omp-t3 --version`, `-v` | Prints the package's Pi base by default (or a labeled synthetic probe token with `OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1`) and the full shim identity. Offline. |
-| `omp-t3 --check` | Verifies `omp` is reachable, runs test model extraction, validates compatibility signals, and checks the session-directory link. |
-| `omp-t3 --setup-symlink` | Creates `~/.pi/agent/sessions` -> `~/.omp/agent/sessions` for T3 Code's historical usage dashboard. |
+| `omp-t3 --check` | Runs [diagnostics](#verify-your-environment) including both T3 RPC launches and EOF shutdown. |
+| `omp-t3 --setup-symlink` | Links `~/.pi/agent/sessions` to the selected OMP agent directory's `sessions` folder. |
 | `omp-t3 --help` | Prints usage instructions and the T3 Code configuration guide. |
 
 ### Models, skills, and extension commands fail to refresh
 
 T3 uses `--mode rpc --no-session --offline` for short-lived provider and workspace discovery. OMP 18.16.0 rejects Pi's `--offline` flag with exit code 2. Older shim versions forward it unchanged, so ordinary conversations can work while the provider page reports **"Pi is available, but T3 Code could not refresh its models and commands"** and the command/skill menus stay empty.
 
-The shim consumes this Pi-only hint before both validation and final launch. This is argument compatibility, **not an offline/network-isolation mode**: OMP keeps its normal startup behavior, including configured extensions and MCP servers. It does not disable skills or extensions to make discovery succeed.
+The shim consumes this hint. Newer OMP versions assign their own provider behavior to `--offline`. Normal discovery keeps OMP's configured skills, extensions and MCP servers available. Use a separate network boundary if you need isolation.
 
 After installing the fix, refresh the Pi provider and start a new session to reload its resources. OMP skill commands appear in T3's `$` menu; extension slash commands appear in `/`. Terminal-only extension widgets and custom TUI components are not automatically reproduced by T3's web UI. A missing panel is not proof that its extension hooks failed to load.
 
@@ -334,19 +342,39 @@ omp also has its own session-scoped auto-retry, which omp-t3 deliberately leaves
 
 ## Development
 
-Run unit and integration tests:
+Run the main test suite and the synthetic diagnostic. The latter uses a scratch home, a recording fake OMP and a rejecting fake `gh`.
 
 ```bash
 npm test
+node test/check-fixture.js "$(command -v npm)"
+```
+
+The optional checks below exercise this launcher with an installed OMP, disposable agent directories and local mock services on loopback. The policy check needs a trusted T3 Pi MCP extension from `T3_PI_MCP_EXTENSION_PATH` or the shim cache. It supplies its own example model lists.
+
+```bash
+npm run smoke:policy
+npm run smoke:ask
 ```
 
 ---
 
 ## Changelog
 
-**Availability note:** `1.5.2` is published to npm (earlier `1.5.0` and
-`1.4.0-x` iterations remain available as historical versions). Changelog
-entries describe repository source, which may differ from published npm/Homebrew releases. To deploy this fork's source, use the [local-path](#from-a-local-path-fork-checkout) or [Git URL](#from-a-git-url-no-persistent-checkout) installation instructions rather than relying on upstream dist-tags.
+This fork keeps its `1.5.2` package identity. The [upstream 1.8.0 release](https://github.com/hashangit/omp-t3/releases/tag/v1.8.0) is distributed separately. To use these changes, install the [checkout](#from-a-local-path-fork-checkout) or a [pinned fork URL](#from-a-git-url-no-persistent-checkout).
+
+### Unreleased
+
+- **OMP 19 compatibility.** Support restricted text generation, translate manual compaction outcomes, close child stdin on normal client EOF and preserve the fork's interactive questions and atomic Stop.
+- **Diagnostics.** Verify both launch shapes with `--check`, honor `PI_CODING_AGENT_DIR`, read the newest extension ledger entry when SQLite is available and support `OMPT3_ISSUES=0`. The supported Node floor is 20.
+- **Session-authoritative catalogs:** Forward live requests to OMP and prune its replies; preserve request-ID types, live empty lists and real failures. Remove cached/fabricated catalogs and prewarm. Validate whole catalogs, enforce a final 1 MiB UTF-8 JSONL bound, and fail standalone diagnostics on discovery/empty/validation/size errors using the same resolved executable and process context.
+- **Exact thinking capabilities:** Support CLI arrays and RPC effort lists with complete seven-key maps, including advertised `xhigh`/`max`; unknown capabilities map entirely to null without changing caller/role thinking.
+- **Atomic Stop:** Translate clear/abort into one bounded atomic withdrawal with a same-generation follower, visible text/loss notices, terminal/finalizing-probe fencing and immediate owned-main-provider failure on indeterminate outcomes. Preserve native-child provenance/cancellation and unrelated traffic; no retries, replay or fake restoration.
+- **Single-session live-tool routing:** Replace fixed tool lists and validation/prune/relaunch machinery with the existing generated extension's live lifecycle filter and independent native-task call guard. Preserve explicit-tool opt-out, opt-in model policy, role/thinking defaults and native caps. Require child registration acknowledgement before admitting RPC/readiness. Stable non-task membership/presentation is preserved; concurrent full-set/mount changes can lose membership/presentation, and filter errors may leave guarded task advertised.
+- **Bounded launch/catalog failures:** Correlate required registration to the selected generated contract, retain its ten-second bound across main exit and retained pipes, and preserve ordinary signal termination status. Bound catalog failure envelopes including long escaped/UTF-8 IDs; when even a minimal correlated error cannot fit, fail the owned transport without fabricated output.
+
+- **Opt-in subagent model restrictions:** Commented out the built-in allow/deny lists. Unset or empty model-list variables no longer inject model-policy guidance or restrictions; explicit environment configuration still enables enforcement independently of routing.
+
+- **Fork deployment documentation:** Added local-path and Git URL installation, ref pinning, T3 binary-path setup, manual fork updates, and uninstall instructions; documented the upstream self-update limitation.
 
 ### 1.5.2
 
@@ -357,18 +385,6 @@ entries describe repository source, which may differ from published npm/Homebrew
 - **T3 Code v0.1.7 `--offline` discovery probes survive.** T3's Pi driver launches its short-lived discovery processes as `--mode rpc --no-session --offline`; omp exits on the unknown flag, so every probe died and T3 cached an empty catalog ("No skills found", empty `/` and `$` menus) while live chats kept working. The shim drops the flag (omp's RPC startup is already local for discovery) and passes `--no-session` through. Fresh base drop tracking pi (`@earendil-works/pi-coding-agent`) 1.5.0; T3's gate needs ≥ 0.80.5.
 - **Skills serve with real on-disk paths.** omp 18.16.0 pushes its full catalog (78 commands / 27 skills in the verification workspace) but answers `get_commands` polls empty — the shim's push-cache absorbs that drift — and its skill entries carry no location, leaving T3's `$name`/`@name` inlining against dangling `pi:skill:` strings. The shim now resolves every skill to its real `SKILL.md` across hierarchical roots (project `.agents/skills`/`.claude/skills` before the user home) and stamps `path` + `sourceInfo.{path, scope}` (project|user), preserved through the Pi projection along with `input.hint`.
 - **Install-channel detection fixed on macOS.** `detectInstallChannel` compared a realpath-resolved binary against raw prefix roots; macOS's `/var/folders` → `/private/var/folders` symlink misclassified brew/npm installs as `checkout`. Roots are now resolved best-effort.
-
-### Unreleased
-
-- **Session-authoritative catalogs:** Forward live requests to OMP and prune its replies; preserve request-ID types, live empty lists and real failures. Remove cached/fabricated catalogs and prewarm. Validate whole catalogs, enforce a final 1 MiB UTF-8 JSONL bound, and fail standalone diagnostics on discovery/empty/validation/size errors using the same resolved executable and process context.
-- **Exact thinking capabilities:** Support CLI arrays and RPC effort lists with complete seven-key maps, including advertised `xhigh`/`max`; unknown capabilities map entirely to null without changing caller/role thinking.
-- **Atomic Stop:** Translate clear/abort into one bounded atomic withdrawal with a same-generation follower, visible text/loss notices, terminal/finalizing-probe fencing and immediate owned-main-provider failure on indeterminate outcomes. Preserve native-child provenance/cancellation and unrelated traffic; no retries, replay or fake restoration.
-- **Single-session live-tool routing:** Replace fixed tool lists and validation/prune/relaunch machinery with the existing generated extension's live lifecycle filter and independent native-task call guard. Preserve explicit-tool opt-out, opt-in model policy, role/thinking defaults and native caps. Require child registration acknowledgement before admitting RPC/readiness. Stable non-task membership/presentation is preserved; concurrent full-set/mount changes can lose membership/presentation, and filter errors may leave guarded task advertised.
-- **Bounded launch/catalog failures:** Correlate required registration to the selected generated contract, retain its ten-second bound across main exit and retained pipes, and preserve ordinary signal termination status. Bound catalog failure envelopes including long escaped/UTF-8 IDs; when even a minimal correlated error cannot fit, fail the owned transport without fabricated output.
-
-- **Opt-in subagent model restrictions:** Commented out the built-in allow/deny lists. Unset or empty model-list variables no longer inject model-policy guidance or restrictions; explicit environment configuration still enables enforcement independently of routing.
-
-- **Fork deployment documentation:** Added local-path and Git URL installation, ref pinning, T3 binary-path setup, manual fork updates, and uninstall instructions; documented the upstream self-update limitation.
 
 ### 1.4.0-5
 
