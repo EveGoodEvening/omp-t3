@@ -15,7 +15,9 @@
   "type": "commonjs",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "./bin/omp-t3 --check"
+    "check": "./bin/omp-t3 --check",
+    "smoke:policy": "node scripts/smoke-subagent-policy.js",
+    "smoke:ask": "node scripts/smoke-ask.js"
   },
   "repository": {
     "type": "git",
@@ -40,6 +42,6 @@
   "author": "hash",
   "license": "MIT",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   }
 }
