@@ -50,12 +50,16 @@ T3 Code Setup:
 Commands & Flags:
   update [--self]    Self-update: reports the detected install channel and the
                      exact update command; add --yes to actually run it
-  --check            Verify omp installation, model discovery, and symlinks
+  --check            Verify omp, model discovery, session paths and both T3 RPC launches
   --setup-symlink    Create ~/.pi/agent/sessions symlink for T3 Usage Dashboard
   --version, -v      Show version information
   --help, -h         Show this help message
 
 Environment:
+  PI_CODING_AGENT_DIR      OMP agent directory used for sessions and the extension
+                           ledger. Defaults to ~/.omp/agent.
+  OMPT3_ISSUES=0           Disable automatic gh issues for settlement timeouts.
+                           Local diagnostics remain enabled.
   OMPT3_SUPPRESS_PI_UPDATE_NOTICE=1  Report a synthetic Pi probe token for
                                     manual updates; not an installed version.
     In Settings -> Providers, select the existing Pi instance running omp-t3.
@@ -80,6 +84,8 @@ Environment:
   checks explicit or OMP-filled models; unresolved delegates and native task block.
 
 Explicit --tools (split/equals, even empty/invalid) disables routing, not model policy.
+--no-tools skips injected extensions and prompt text. A configured model policy
+refuses restricted launches that explicitly re-enable task via --tools.
 Stable enabled non-task names/mounted presentation are preserved. Concurrent registry/
 mount changes can lose membership/presentation through OMP's full-selection API.
 Filter failure reports stderr; task may stay advertised but its call guard remains.
@@ -119,10 +125,11 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
     try {
       ompPath = resolveOmpPath();
       // Pass the path as argv, never through a shell: quoting does not stop $(...) or backticks.
-      const ompVer = execFileSync(ompPath, ['--version'], { encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+      const ompVer = execFileSync(ompPath, ['--version'], { encoding: 'utf8', timeout: 4000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       console.log(`[PASS] OMP binary found at: ${ompPath} (${ompVer})`);
     } catch (err) {
       console.error(`[FAIL] Could not locate omp binary: ${err.message}`);
+      ompPath = null;
       hasErrors = true;
     }
 
@@ -177,14 +184,49 @@ When --mode rpc is received from T3 Code, it is automatically rewritten to --mod
       }
     }
 
-    console.log('--------------------------------------------');
-    if (hasErrors) {
-      console.error('Integration checks failed.');
-      process.exit(1);
-    } else {
-      console.log('All checks passed! omp-t3 is ready for T3 Code.');
-      process.exit(0);
+    // Share the ordinary startup check with the RPC contract probe. A second
+    // launch verifies the restricted text-generation argv. Neither sends a prompt.
+    async function checkRpc() {
+      if (!ompPath) return;
+      const { probeContract, RPC_ARGS, TEXT_ARGS } = require('../src/contract_probe.js');
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+      for (const sig of signals) process.on(sig, cancel);
+      function report(ok, message) {
+        if (ok) console.log('[PASS] ' + message);
+        else {
+          hasErrors = true;
+          console.error('[FAIL] ' + message);
+        }
+      }
+      try {
+        for (const restricted of [false, true]) {
+          const args = restricted ? TEXT_ARGS : RPC_ARGS;
+          const results = await probeContract({ launcherPath: __filename, restricted, signal: controller.signal });
+          const failed = [results[0], results.at(-1)].find(check => !check.ok);
+          report(!failed, `Launch shape "${args.join(' ')}": ${failed ? failed.detail : 'reached ready and exited on EOF'}`);
+          if (!restricted) {
+            for (const check of results) report(check.ok, `Contract: ${check.name} (${check.detail})`);
+          }
+          if (controller.signal.aborted) break;
+        }
+      } finally {
+        for (const sig of signals) process.removeListener(sig, cancel);
+      }
     }
+    checkRpc().then(() => {
+      console.log('--------------------------------------------');
+      if (hasErrors) {
+        console.error('Integration checks failed.');
+        process.exitCode = 1;
+      } else {
+        console.log('All checks passed! omp-t3 is ready for T3 Code.');
+      }
+    }).catch(err => {
+      console.error(`[FAIL] RPC checks failed: ${err.message}`);
+      process.exitCode = 1;
+    });
     break;
   }
 

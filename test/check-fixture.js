@@ -35,10 +35,43 @@ function createCheckFixture() {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const keys = ${JSON.stringify(Object.keys(env).filter((k) => !['PATH', 'RECORD', 'GH_RECORD', 'SCENARIO', 'SHELL_MARKER', 'OMP_PATH'].includes(k)))};
-fs.appendFileSync(process.env.RECORD, JSON.stringify({args, cwd:process.cwd(), env:Object.fromEntries(keys.map(k=>[k,process.env[k]]))})+'\\n');
+fs.appendFileSync(process.env.RECORD, JSON.stringify({args, cwd:process.cwd(), issues:process.env.OMPT3_ISSUES, env:Object.fromEntries(keys.map(k=>[k,process.env[k]]))})+'\\n');
 if (JSON.stringify(args) === '["--version"]') { console.log('omp/fixture'); process.exit(0); }
-if (JSON.stringify(args) !== '["models","--json"]') process.exit(91);
 const scenario = fs.readFileSync(process.env.SCENARIO, 'utf8');
+if (args.includes('rpc-ui')) {
+  const restricted = args.includes('--no-tools');
+  const contract = process.env.OMPT3_HOOK_REGISTRATION;
+  if (args.includes('--offline') || !args.includes('--no-session')) process.exit(92);
+  if (restricted) {
+    if (contract || args.includes('--extension') || args.includes('--append-system-prompt')) process.exit(93);
+    if (scenario === 'restricted-fail') process.exit(94);
+  } else {
+    if (!contract) process.exit(95);
+    fs.writeSync(3, JSON.stringify({ contract }) + '\\n');
+  }
+  const commands = [{name:'compact', source:'builtin'}];
+  const send = frame => console.log(JSON.stringify(frame));
+  send({type:'ready', protocolVersion:1});
+  send({type:'available_commands_update', commands});
+  require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+    const {id, type:command} = JSON.parse(line);
+    let data;
+    switch (command) {
+      case 'set_subagent_subscription': break;
+      case 'get_subagents': data = {subagents:[]}; break;
+      case 'get_available_commands': data = {commands}; break;
+      case 'get_state':
+        data = {isStreaming:false, queuedMessageCount:0};
+        if (scenario !== 'broken-state') data.isCompacting = false;
+        break;
+      case 'get_available_models': data = {models:[{id:'live-model',provider:'fixture'}]}; break;
+      default: process.exit(96);
+    }
+    send({id, type:'response', command, success:true, data});
+  });
+  return;
+}
+if (JSON.stringify(args) !== '["models","--json"]') process.exit(91);
 if (scenario === 'nonzero') process.exit(23);
 if (scenario === 'invalid') { console.log('not JSON'); process.exit(0); }
 if (scenario === 'empty') { console.log('[]'); process.exit(0); }
@@ -68,7 +101,7 @@ process.exit(90);
 
 module.exports = { createCheckFixture };
 
-if (require.main === module) {
+if (require.main === module && !process.env.NODE_TEST_CONTEXT) {
   const fixture = createCheckFixture();
   try {
     if (!path.isAbsolute(process.argv[2] || '')) throw new Error('Pass the absolute npm executable path');

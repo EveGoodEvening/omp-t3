@@ -10,16 +10,26 @@ const path = require('node:path');
 test('--check uses literal executable and inherited process context; failures exit nonzero', { skip: process.platform === 'win32' }, (t) => {
   const fixture = createCheckFixture();
   t.after(() => fixture.cleanup());
+  fixture.env.OMPT3_ISSUES = '1';
   const run = () => spawnSync(process.execPath, [path.resolve('bin/omp-t3'), '--check'], {
     env: fixture.env, cwd: fixture.cwd, encoding: 'utf8', timeout: 20000
   });
   const success = run();
   assert.equal(success.status, 0, success.stderr);
   assert.match(success.stdout, /Model catalog discovery succeeded: 1 models/);
+  assert.equal((success.stdout.match(/\[PASS\] Contract:/g) || []).length, 6);
+  assert.equal((success.stdout.match(/\[PASS\] Launch shape/g) || []).length, 2);
   assert.match(success.stdout, /All checks passed/);
   assert.equal(fs.readFileSync(fixture.cache, 'utf8'), fixture.legacy);
   const calls = fixture.calls();
-  assert.deepEqual(calls.map((c) => c.args), [['--version'], ['models', '--json']]);
+  function checkCalls(calls) {
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls.slice(0, 2).map((c) => c.args), [['--version'], ['models', '--json']]);
+    assert.ok(calls[2].args.includes('--extension'));
+    assert.deepEqual(calls[3].args, ['--mode', 'rpc-ui', '--no-session', '--no-extensions', '--no-tools']);
+    assert.deepEqual(calls.slice(2).map(call => call.issues), ['0', '0']);
+  }
+  checkCalls(calls);
   for (const call of calls) {
     assert.equal(call.cwd, fixture.cwd);
     for (const [key, value] of Object.entries(call.env)) assert.equal(value, fixture.env[key], key);
@@ -35,14 +45,25 @@ test('--check uses literal executable and inherited process context; failures ex
     assert.equal(result.status, 1, `${scenario}: ${result.stdout}\n${result.stderr}`);
     assert.doesNotMatch(result.stdout, /Model catalog discovery succeeded|All checks passed/);
     assert.match(result.stderr, /Model discovery error/);
-    assert.deepEqual(fixture.calls().slice(before).map((c) => c.args), [['--version'], ['models', '--json']]);
+    checkCalls(fixture.calls().slice(before));
     assert.equal(fs.readFileSync(fixture.cache, 'utf8'), fixture.legacy);
+  }
+  for (const [scenario, failure] of [
+    ['broken-state', /FAIL.*get_state answer.*isCompacting/],
+    ['restricted-fail', /FAIL.*Launch shape.*--no-tools.*exit code 94/]
+  ]) {
+    fixture.scenario(scenario);
+    const result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, failure);
+    assert.doesNotMatch(result.stdout, /All checks passed/);
   }
   fs.chmodSync(fixture.env.OMP_PATH, 0o644);
   const unspawnable = run();
   assert.equal(unspawnable.status, 1);
   assert.doesNotMatch(unspawnable.stdout, /Model catalog discovery succeeded|All checks passed/);
   assert.equal(fs.existsSync(fixture.env.GH_RECORD), false);
+  assert.equal(fs.existsSync(fixture.env.SHELL_MARKER), false);
 });
 
 test('standalone discovery cannot reuse a previous success or legacy cache', { skip: process.platform === 'win32' }, (t) => {
