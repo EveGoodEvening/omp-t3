@@ -3,7 +3,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { exec, execFile } = require('node:child_process');
+const { execFile } = require('node:child_process');
+const { parseFrame } = require('./frames.js');
+const { atomicWriteFileSync } = require('./paths.js');
 const { notifyFrame } = require('./notices.js');
 
 const ISSUE_REPO = 'hashangit/omp-t3';
@@ -20,18 +22,20 @@ function statePath() {
   return path.join(stateHome, 'omp-t3', 'contract-state.json');
 }
 
-function loadState() {
+function loadState(file) {
   try {
-    return JSON.parse(fs.readFileSync(statePath(), 'utf8'));
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!state?.issuesFiled || typeof state.issuesFiled !== 'object') return { lastGood: null, issuesFiled: {} };
+    return state;
   } catch {
     return { lastGood: null, issuesFiled: {} };
   }
 }
 
-function saveState(state) {
+function saveState(file, state) {
   try {
-    fs.mkdirSync(path.dirname(statePath()), { recursive: true });
-    fs.writeFileSync(statePath(), JSON.stringify(state, null, 2));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    atomicWriteFileSync(file, JSON.stringify(state, null, 2));
   } catch {
     // State is best-effort; never block frame flow on it
   }
@@ -50,8 +54,14 @@ class ContractDoctor {
     this.ompVersion = options.ompVersion || null;
     this.shimVersion = options.shimVersion || null;
     this.watchdogMs = options.watchdogMs || SETTLE_WATCHDOG_MS;
-    this.issuesEnabled = options.issuesEnabled !== false;
-    this.state = loadState();
+    this.issuesEnabled = options.issuesEnabled !== false && process.env.OMPT3_ISSUES !== '0';
+    this.stateFile = statePath();
+    this.state = loadState(this.stateFile);
+    this._execFile = options.execFile || execFile;
+    this.probed = false;
+    this.versionProbe = null;
+    this.recordWhenKnown = false;
+    this.disposed = false;
     this.settleTimer = null;
     this.pendingSettle = null;
     // Feature 002 FR5: in-thread notice hook. When set, a drift report
@@ -69,64 +79,58 @@ class ContractDoctor {
     this.shimVersion = shimVersion || this.shimVersion;
   }
 
-  currentOmpVersion() {
-    if (this.ompVersion) return this.ompVersion;
-    if (!this.ompPath) return null;
+  // Launch at most once, on actual turn activity. Starting this in init()
+  // would spawn a second OMP during discovery and even on a refused launch.
+  _probeOmpVersion() {
+    if (this.probed || !this.ompPath || this.ompVersion || this.disposed) return;
+    this.probed = true;
     try {
-      const { execFileSync } = require('node:child_process');
-      const raw = execFileSync(this.ompPath, ['--version'], { encoding: 'utf8', timeout: 4000, stdio: ['pipe', 'pipe', 'ignore'] });
-      const m = /\bv?(\d+\.\d+\.\d+)\b/.exec(raw);
-      this.ompVersion = m ? m[1] : null;
+      this.versionProbe = this._execFile(this.ompPath, ['--version'], {
+        timeout: 4000, killSignal: 'SIGKILL', maxBuffer: 16 * 1024
+      }, (err, stdout) => {
+        this.versionProbe = null;
+        if (err || this.disposed) return;
+        this.ompVersion = /\bv?(\d+\.\d+\.\d+)\b/.exec(String(stdout))?.[1] || null;
+        if (this.ompVersion && this.recordWhenKnown) this.noteSettled();
+      });
+      this.versionProbe?.stdin?.end();
     } catch {
-      this.ompVersion = null;
+      // A broken version probe must never prevent settlement.
     }
+  }
+
+  currentOmpVersion() {
     return this.ompVersion;
   }
 
-  /**
-   * Records the running versions as the last known good configuration.
-   * Called whenever a turn settles cleanly.
-   */
   noteSettled() {
+    if (this.disposed) return;
     const ompVersion = this.currentOmpVersion();
-    if (!ompVersion) return;
-    this.state.lastGood = {
-      ompVersion,
-      shimVersion: this.shimVersion || null,
-      at: Date.now()
-    };
-    saveState(this.state);
+    if (!ompVersion) {
+      this.recordWhenKnown = true;
+      this._probeOmpVersion();
+      return;
+    }
+    this.recordWhenKnown = false;
+    const shimVersion = this.shimVersion || null;
+    if (this.state.lastGood?.ompVersion === ompVersion && this.state.lastGood.shimVersion === shimVersion) return;
+    this.state.lastGood = { ompVersion, shimVersion, at: Date.now() };
+    saveState(this.stateFile, this.state);
   }
 
-  /**
-   * Observes a downstream frame. Arms the settle watchdog when OMP announces
-   * the session is already done (prompt_result.sessionSettled === true) and
-   * confirms it when session_settled arrives. Returns a synthesized
-   * agent_settled line if the watchdog fired (contract drift).
-   * @param {string} line Raw downstream JSON line
-   * @returns {{ settle?: string }}
-   */
-  observeDownstream(line) {
-    if (line.includes('"prompt_result"')) {
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed.type === 'prompt_result' && parsed.agentInvoked === true && parsed.sessionSettled === true) {
-          this.pendingSettle = { status: parsed.status || 'completed' };
-          clearTimeout(this.settleTimer);
-          const pending = this.pendingSettle;
-          this.settleTimer = setTimeout(() => {
-            if (this.pendingSettle === pending) this.onSettleWatchdog();
-          }, this.watchdogMs);
-        }
-      } catch {
-        // Ignore parse failures here; settlement.js owns the frame
-      }
-    } else if (line.includes('"session_settled"')) {
+  observeDownstream(line, parsed = parseFrame(line)) {
+    if (this.disposed) return;
+    if (parsed?.type === 'agent_start' || parsed?.type === 'prompt_result') this._probeOmpVersion();
+    if (parsed?.type === 'prompt_result' && parsed.agentInvoked === true && parsed.sessionSettled === true) {
+      const pending = { status: parsed.status || 'completed' };
+      this.pendingSettle = pending;
       clearTimeout(this.settleTimer);
-      this.settleTimer = null;
-      this.pendingSettle = null;
+      this.settleTimer = setTimeout(() => {
+        if (this.pendingSettle === pending) this.onSettleWatchdog();
+      }, this.watchdogMs);
+    } else if (parsed?.type === 'session_settled') {
+      this.stop();
     }
-    return {};
   }
 
   onSettleWatchdog() {
@@ -142,7 +146,6 @@ class ContractDoctor {
     }, { notify: true });
     const settleLine = JSON.stringify({ type: 'agent_settled', aborted: status === 'aborted' }) + '\n';
     if (typeof this.onSynth === 'function') this.onSynth(settleLine);
-    return settleLine;
   }
 
   /**
@@ -159,7 +162,7 @@ class ContractDoctor {
    */
   report(drift, options = {}) {
     const lastGood = this.state.lastGood;
-    const rolledBackFrom = lastGood && lastGood.ompVersion !== this.currentOmpVersion() ? lastGood.ompVersion : null;
+    const rolledBackFrom = lastGood && this.currentOmpVersion() && lastGood.ompVersion !== this.currentOmpVersion() ? lastGood.ompVersion : null;
 
     const lines = [
       '',
@@ -173,7 +176,9 @@ class ContractDoctor {
       rolledBackFrom
         ? `  ROLL BACK OMP to the previously working version: npm install -g @oh-my-pi/pi-coding-agent@${rolledBackFrom} (or use the package manager you originally installed OMP with)`
         : '  Roll back the side that changed to your previously installed version.',
-      '  An issue with diagnostics will be filed at https://github.com/' + ISSUE_REPO + '/issues (once per day per drift).',
+      this.issuesEnabled
+        ? `  Automatic issue reporting to https://github.com/${ISSUE_REPO}/issues is enabled (at most once a day per drift).`
+        : `  Automatic issue reporting is disabled. Tracker: https://github.com/${ISSUE_REPO}/issues`,
       '============================================================'
     ];
     process.stderr.write(lines.join('\n') + '\n');
@@ -182,7 +187,7 @@ class ContractDoctor {
     const lastFiled = this.state.issuesFiled[drift.signature] || 0;
     if (now - lastFiled < ISSUE_RATE_LIMIT_MS) return;
     this.state.issuesFiled[drift.signature] = now;
-    saveState(this.state);
+    saveState(this.stateFile, this.state);
     // In-thread notice (FR5): shares the issue ledger's rate limit, and is
     // written synchronously so it can precede frames emitted by the caller.
     if (options.notify && typeof this.onNotice === 'function') {
@@ -218,13 +223,13 @@ class ContractDoctor {
     const title = `Contract drift (${drift.side}): ${drift.signature}`;
 
     // Prefer gh (uses the user's existing auth); fall back to a prefilled URL.
-    exec('gh auth status', { timeout: 5000 }, (err) => {
+    this._execFile('gh', ['auth', 'status'], { timeout: 5000 }, (err) => {
       if (err) {
         const url = `https://github.com/${ISSUE_REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
         process.stderr.write(`omp-t3: could not auto-file the issue (gh CLI unavailable/unauthenticated).\nFile it manually: ${url}\n`);
         return;
       }
-      execFile('gh', ['issue', 'create', '--repo', ISSUE_REPO, '--title', title, '--body', body], { timeout: 30000 }, (err2, stdout) => {
+      this._execFile('gh', ['issue', 'create', '--repo', ISSUE_REPO, '--title', title, '--body', body], { timeout: 30000 }, (err2, stdout) => {
         if (err2) {
           process.stderr.write(`omp-t3: failed to file the GitHub issue: ${err2.message}\n`);
         } else {
@@ -232,6 +237,13 @@ class ContractDoctor {
         }
       });
     });
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.stop();
+    this.versionProbe?.kill('SIGKILL');
+    this.versionProbe = null;
   }
 
   stop() {

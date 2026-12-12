@@ -43,6 +43,10 @@ function createProxyPipeline(options) {
   let inputEnded = false;
   let transportFailed = false;
   let awaitingPromptEvidence = false;
+  const disposeDoctor = () => {
+    if (doctor.dispose) doctor.dispose();
+    else doctor.stop();
+  };
   const transportFailure = (reason) => {
     if (stopped || transportFailed || stopController.fatal) return;
     if (stopController.transaction) stopController.fail(reason);
@@ -89,7 +93,7 @@ function createProxyPipeline(options) {
     emit: rawEmit,
     write: writeChild,
     owner: (reason) => {
-      doctor.stop();
+      disposeDoctor();
       commandBridge.dispose();
       // Retire admission before best-effort finite Stop diagnostics. Already
       // queued readline callbacks are also guarded by the fatal latch.
@@ -324,7 +328,7 @@ function createProxyPipeline(options) {
     commandBridge.dispose();
     if (rlClient) rlClient.close();
     if (rlChild) rlChild.close();
-    doctor.stop();
+    disposeDoctor();
   }
 
 
