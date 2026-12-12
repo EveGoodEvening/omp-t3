@@ -172,6 +172,20 @@ test('probe rejects overlong partial frames using UTF-8 bytes and the LF budget'
   assert.ok(results.every(result => !result.ok && /1048576 bytes/.test(result.detail)));
 });
 
+test('a protocol-1 catalog failure without an ID is reported without waiting for the deadline', async (t) => {
+  const dir = makeTempDir(t, 'ompt3-probe-overflow-');
+  const launcherPath = writeFakeLauncher(dir, 'launcher.cjs', ANSWERING_BODY.replace(
+    "id: req.id, type: 'response', command: 'get_available_models', success: true",
+    "type: 'response', command: 'get_available_models', success: false, error: 'private fixture'"
+  ));
+  const results = await probeContract({
+    launcherPath, timeoutMs: FAST_TIMEOUT_MS, env: { PROBE_STATE_DATA: JSON.stringify(FULL_STATE) }
+  });
+  assert.deepEqual(results.filter(r => !r.ok).map(r => r.name), ['get_available_models answer']);
+  assert.match(results[4].detail, /without a request ID/);
+  assert.doesNotMatch(JSON.stringify(results), /private fixture/);
+});
+
 test('restricted probe requires a real ready and a clean exit on EOF, without issuing commands', async (t) => {
   const dir = makeTempDir(t, 'ompt3-probe-restricted-');
   for (const [mode, expected] of [['valid', [true, true]], ['bad-ready', [false, false]], ['bad-exit', [true, false]]]) {

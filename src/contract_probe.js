@@ -114,9 +114,15 @@ function probeContract({ launcherPath, restricted = false, timeoutMs = 30000, en
           for (const req of REQUESTS) child.stdin.write(JSON.stringify(req) + '\n');
         }
       } else if (ready.ok && !restricted && frame.type === 'response') {
-        const index = REQUESTS.findIndex(req => req.id === frame.id);
+        // OMP can reject an oversized protocol-1 catalog before attaching
+        // an ID. There is only one probe of this kind. Fail it explicitly,
+        // without assigning a guessed ID or printing the provider's error.
+        const missingId = frame.id == null && frame.success === false && frame.command === 'get_available_models';
+        const index = REQUESTS.findIndex(req => missingId ? req.type === frame.command : req.id === frame.id);
         if (index >= 0 && results[index + 2].ok === undefined) {
-          Object.assign(results[index + 2], validateAnswer(frame, REQUESTS[index], bytes));
+          Object.assign(results[index + 2], missingId
+            ? { ok: false, detail: 'catalog rejected without a request ID' }
+            : validateAnswer(frame, REQUESTS[index], bytes));
         } else if (frame.command === 'set_subagent_subscription' && frame.id == null && results[1].ok === undefined) {
           results[1].ok = frame.success === true;
           results[1].detail = results[1].ok ? 'accepted' : 'subscription rejected';

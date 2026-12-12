@@ -208,6 +208,33 @@ test('ContractDoctor cancels watchdog when session_settled arrives', async () =>
   });
 });
 
+test('malformed last-good data cannot prevent settlement or enter the watchdog report', () => {
+  withTempStateHome(() => {
+    fs.mkdirSync(path.dirname(statePath()), { recursive: true });
+    const now = Date.now();
+    for (const lastGood of [
+      { ompVersion: '19.4.0', at: 'invalid' },
+      { ompVersion: '19.4.0', at: 1e30 },
+      { ompVersion: 'private fixture', at: now },
+      { ompVersion: '19.4.0', shimVersion: 'private fixture', at: now }
+    ]) {
+      fs.writeFileSync(statePath(), JSON.stringify({ lastGood, issuesFiled: { other: now, broken: {} } }));
+      const doctor = new ContractDoctor({ ompVersion: '19.5.1', issuesEnabled: false });
+      assert.equal(doctor.state.lastGood, null);
+      assert.deepEqual(doctor.state.issuesFiled, { other: now });
+      const notices = [];
+      doctor.onSynth = line => notices.push(JSON.parse(line));
+      const original = process.stderr.write;
+      const messages = [];
+      process.stderr.write = chunk => messages.push(String(chunk));
+      try { doctor.onSettleWatchdog(); }
+      finally { process.stderr.write = original; doctor.dispose(); }
+      assert.deepEqual(notices, [{ type: 'agent_settled', aborted: false }]);
+      assert.doesNotMatch(messages.join(''), /private fixture/);
+    }
+  });
+});
+
 test('ContractDoctor reports drift with rollback guidance and rate-limits', () => {
   withTempStateHome(() => {
     const doctor = new ContractDoctor({ ompPath: null, ompVersion: '18.12.0', issuesEnabled: false });

@@ -188,6 +188,22 @@ for (const mode of ['unsupported', 'partial', 'malformed', 'timeout', 'EOF', 'wr
   });
 }
 
+test('an ordinary EPIPE can precede child exit without erasing a real nonzero startup status', () => {
+  const { EventEmitter } = require('node:events');
+  for (const [preserveExitCode, status, expected] of [[true, 7, 7], [true, 0, 1], [false, 7, 1]]) {
+    const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill() {} });
+    let expire, code;
+    const owner = createProviderOwner(child, {
+      finish(value) { code = value; }, diagnose() {}, clock: { setTimeout(fn) { expire = fn; } }
+    });
+    owner.fail('synthetic', { preserveExitCode });
+    child.exitCode = status;
+    child.emit('exit', status);
+    expire();
+    assert.equal(code, expected);
+  }
+});
+
 test('owner reports unconfirmed exit honestly and finishes at the fixed grace without waiting for close', () => {
   const { EventEmitter } = require('node:events');
   const child = new EventEmitter();

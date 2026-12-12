@@ -19,14 +19,22 @@ let noticeSeq = 0;
 
 function statePath() {
   const stateHome = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state');
-  return path.join(stateHome, 'omp-t3', 'contract-state.json');
+  return path.resolve(stateHome, 'omp-t3', 'contract-state.json');
 }
 
 function loadState(file) {
   try {
     const state = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!state?.issuesFiled || typeof state.issuesFiled !== 'object') return { lastGood: null, issuesFiled: {} };
-    return state;
+    // Cached values feed rollback advice and the watchdog report. A bad
+    // date must never throw from toISOString() and prevent settlement.
+    const version = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-\d+)?$/.test(value);
+    const good = state?.lastGood;
+    const valid = version(good?.ompVersion) && (good.shimVersion == null || version(good.shimVersion)) &&
+      Number.isFinite(good.at) && Number.isFinite(new Date(good.at).getTime());
+    const issues = state?.issuesFiled;
+    const issuesFiled = issues && typeof issues === 'object' && !Array.isArray(issues)
+      ? Object.fromEntries(Object.entries(issues).filter(([, at]) => Number.isFinite(at))) : {};
+    return { lastGood: valid ? good : null, issuesFiled };
   } catch {
     return { lastGood: null, issuesFiled: {} };
   }
@@ -242,7 +250,7 @@ class ContractDoctor {
   dispose() {
     this.disposed = true;
     this.stop();
-    this.versionProbe?.kill('SIGKILL');
+    try { this.versionProbe?.kill('SIGKILL'); } catch { /* diagnostic cleanup is best effort */ }
     this.versionProbe = null;
   }
 

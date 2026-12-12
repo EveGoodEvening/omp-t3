@@ -508,6 +508,19 @@ for (const guard of ['turn', 'generation', 'compaction', 'activity']) test(`cons
   } finally { f.close(); }
 });
 
+test('failed Stop signals the main owner before retiring version lookup or command refresh', () => {
+  const f = fixture();
+  const events = [];
+  f.doctor.dispose = () => events.push(['doctor', f.failures.length]);
+  f.pipeline.commandBridge.dispose = () => events.push(['commands', f.failures.length]);
+  try {
+    f.send({ type: 'abort', id: 'stop' });
+    f.clientIn.emit('error', Error('synthetic'));
+    assert.equal(f.failures.length, 1);
+    assert.deepEqual(events, [['doctor', 1], ['commands', 1]]);
+  } finally { f.close(); }
+});
+
 test('library refuses atomic Stop without a termination owner before writing child work', () => {
   const clientIn = new PassThrough(), clientOut = new PassThrough(), childIn = new PassThrough(), childOut = new PassThrough();
   assert.throws(() => createProxyPipeline({ clientIn, clientOut, childIn, childOut,
