@@ -120,9 +120,12 @@ function parseArgs(argv) {
       } else {
         rewritten.push(arg);
       }
+    } else if (arg === '--no-tools=false') {
+      // OMP 19.5.1 treats even the explicit false spelling as restricted
+      // when validating extensions. Omit it for a normal, guarded launch.
+      toolsEnabled = true;
     } else {
       if (arg === '--no-tools' || arg === '--no-tools=true') noTools = true;
-      if (arg === '--no-tools=false') toolsEnabled = true;
       rewritten.push(arg);
     }
   }

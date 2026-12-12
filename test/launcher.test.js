@@ -195,6 +195,7 @@ test('restricted launch refuses unguarded native task before spawning OMP', asyn
 test('explicit false keeps native ask and the required routing hook', async t => {
   const r = await runLauncher(t, 'normal', ['--no-tools=false']);
   assert.equal(r.status.code, 0, r.stderr);
+  assert.ok(!r.launches[0].includes('--no-tools=false'));
   assert.ok(r.launches[0].includes(require.resolve('../src/ask-extension.ts')));
   assert.ok(r.history.some(e => e.type === 'registered'));
 });
