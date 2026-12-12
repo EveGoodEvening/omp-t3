@@ -37,6 +37,7 @@ const SOURCE_MAP = {
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { parseFrame } = require('./frames.js');
 
 /**
  * Resolves the on-disk SKILL.md for an OMP skill command name. OMP's catalog
@@ -52,7 +53,7 @@ const path = require('node:path');
  */
 function resolveSkillPath(name, cwd = process.cwd()) {
   const bare = typeof name === 'string' && name.startsWith('skill:') ? name.slice(6) : name;
-  if (!bare) return null;
+  if (typeof bare !== 'string' || !bare) return null;
   const home = os.homedir();
   const candidates = [
     { dir: path.join(cwd, '.agents', 'skills', bare), scope: 'project' },
@@ -99,11 +100,11 @@ class CommandBridge {
   constructor(options = {}) {
     this.commands = null; // last raw OMP catalog (array of command entries)
     this.pendingRefresh = null; // { reqId, timer, deliver }
-    // Feature 002 US6 / FR8: omp pushes its catalog right after ready on a
-    // cold start, but on slow machines the binary's own startup (npm CLIs,
-    // extension copies) can exceed a 2.5s bound. T3 renders an empty `/` menu
-    // and never re-polls within the turn, so the wait bound trades a 2.5s
-    // worst case for correctness. The push usually resolves this in <1s.
+    // omp pushes its catalog right after ready on a cold start, but on slow
+    // machines the binary's own startup (npm CLIs, extension copies) can
+    // outwait any short bound, and T3 renders an empty `/` menu without ever
+    // re-polling within the turn. The timeout therefore trades a worst-case
+    // wait for a correct menu; the push usually resolves it well before it.
     this.refreshTimeoutMs = options.refreshTimeoutMs ?? 10_000;
     this.seq = 0;
     this.cwd = options.cwd || process.cwd();
@@ -114,62 +115,38 @@ class CommandBridge {
    * @param {string} line
    * @returns {{ handled: boolean, emit?: string }}
    */
-  handleDownstreamFrame(line) {
-    // Catalog push: cache it, never forward (T3 polls instead).
-    if (line.includes('"available_commands_update"')) {
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed.type === 'available_commands_update' && Array.isArray(parsed.commands)) {
-          this.commands = enrichSkillCommands(parsed.commands, this.cwd);
-        }
-      } catch {
-        // Malformed push: leave cache untouched, still suppress the frame.
+  handleDownstreamFrame(line, parsed = parseFrame(line)) {
+    // Only the top-level type marks a push. Text, tool results and nested
+    // events may contain the same literal and must reach T3 unchanged.
+    if (parsed?.type === 'available_commands_update') {
+      if (Array.isArray(parsed.commands)) {
+        this.commands = enrichSkillCommands(parsed.commands, this.cwd);
       }
       return { handled: true };
     }
 
-    // Response to our own injected refresh request: cache and complete the
-    // waiting get_commands answer; suppress from T3.
-    if (this.pendingRefresh && line.includes(this.pendingRefresh.reqId)) {
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed.type === 'response' && parsed.id === this.pendingRefresh.reqId) {
-          if (parsed.success && parsed.data && Array.isArray(parsed.data.commands)) {
-            this.commands = enrichSkillCommands(parsed.data.commands, this.cwd);
-          }
-          const refresh = this.pendingRefresh;
-          this._clearRefresh();
-          refresh.deliver();
-          return { handled: true };
-        }
-      } catch {
-        // Fall through: malformed frame is passed through untouched.
+    const refresh = this.pendingRefresh;
+    if (refresh && parsed?.type === 'response' && parsed.id === refresh.reqId) {
+      if (parsed.success === true && Array.isArray(parsed.data?.commands)) {
+        this.commands = enrichSkillCommands(parsed.data.commands, this.cwd);
       }
+      this._clearRefresh();
+      refresh.deliver();
+      return { handled: true };
     }
 
-    // Local command output: render inside the command-only turn.
-    if (line.includes('"command_output"')) {
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed.type === 'command_output' && typeof parsed.text === 'string') {
-          const text = parsed.text.replace(ANSI_RE, '').replace(/\r/g, '');
-          const block = CommandBridge.toMarkdownBlock(text);
-          if (block) {
-            return {
-              handled: true,
-              emit: JSON.stringify({
-                type: 'message_update',
-                assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: block }
-              }) + '\n'
-            };
-          }
-          return { handled: true };
-        }
-      } catch {
-        // Fall through: malformed frame is passed through untouched.
-      }
+    if (parsed?.type === 'command_output' && typeof parsed.text === 'string') {
+      const text = parsed.text.replace(ANSI_RE, '').replace(/\r/g, '');
+      const block = CommandBridge.toMarkdownBlock(text);
+      if (!block) return { handled: true };
+      return {
+        handled: true,
+        emit: JSON.stringify({
+          type: 'message_update',
+          assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: block }
+        }) + '\n'
+      };
     }
-
     return { handled: false };
   }
 
@@ -221,11 +198,21 @@ class CommandBridge {
       reqId: refreshId,
       deliver: finish,
       timer: setTimeout(() => {
+        if (this.pendingRefresh?.reqId !== refreshId) return;
         this._clearRefresh();
         finish();
       }, this.refreshTimeoutMs)
     };
     sendToOmp(JSON.stringify({ id: refreshId, type: 'get_available_commands' }) + '\n');
+  }
+
+  /**
+   * Drops a pending catalog refresh. The pipeline calls this when it stops,
+   * so a refresh that never gets an answer cannot fire its timeout callback
+   * after teardown.
+   */
+  dispose() {
+    this._clearRefresh();
   }
 
   _clearRefresh() {
@@ -253,7 +240,7 @@ class CommandBridge {
    * @returns {Array<object>}
    */
   translate(commands) {
-    return (commands || []).map((cmd) => {
+    return (commands || []).filter(cmd => typeof cmd?.name === 'string').map((cmd) => {
       const projected = {
         name: cmd.name,
         description: cmd.description || '',

@@ -2,7 +2,7 @@
 
 const { execFileSync } = require('node:child_process');
 
-const MAX_FRAME_BYTES = 1048576;
+const { FRAME_BYTES, parseFrame, stripProviderPrefix } = require('./frames.js');
 const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 class ModelCatalogManager {
@@ -20,10 +20,8 @@ class ModelCatalogManager {
         }
       }
       const provider = item.provider || 'omp';
-      let id = item.id || item.selector || '';
-      if (!provider.trim() || !id.trim()) throw invalid();
-      const prefix = `${provider}/`;
-      while (id.startsWith(prefix) && id.length > prefix.length) id = id.slice(prefix.length);
+      const id = stripProviderPrefix(item.id || item.selector || '', provider);
+      if (!provider.trim()) throw invalid();
       if (!id.trim()) throw invalid();
       const entry = { id, name: item.name || id, provider };
       for (const key of ['contextWindow', 'maxTokens']) {
@@ -60,12 +58,12 @@ class ModelCatalogManager {
     for (const detail of [message, 'Catalog error', '']) {
       error.error = detail;
       const line = JSON.stringify(error) + '\n';
-      if (Buffer.byteLength(line, 'utf8') <= MAX_FRAME_BYTES) return line;
+      if (Buffer.byteLength(line, 'utf8') <= FRAME_BYTES) return line;
     }
     // success:false itself is a failure; optional detail must not cost correlation.
     delete error.error;
     const minimal = JSON.stringify(error) + '\n';
-    if (Buffer.byteLength(minimal, 'utf8') <= MAX_FRAME_BYTES) return minimal;
+    if (Buffer.byteLength(minimal, 'utf8') <= FRAME_BYTES) return minimal;
     return null; // Even the minimal correlated failure cannot be represented.
   }
 
@@ -76,16 +74,13 @@ class ModelCatalogManager {
     payload.data = { models };
     payload.models = models;
     const line = JSON.stringify(payload) + '\n';
-    if (Buffer.byteLength(line, 'utf8') > MAX_FRAME_BYTES) {
+    if (Buffer.byteLength(line, 'utf8') > FRAME_BYTES) {
       throw new Error('Model catalog response exceeds 1048576 UTF-8 bytes');
     }
     return line;
   }
 
-  handleDownstreamFrame(line) {
-    if (!line.includes('get_available_models')) return { handled: false };
-    let frame;
-    try { frame = JSON.parse(line); } catch { return { handled: false }; }
+  handleDownstreamFrame(line, frame = parseFrame(line)) {
     if (!frame || frame.type !== 'response' || frame.command !== 'get_available_models') {
       return { handled: false };
     }

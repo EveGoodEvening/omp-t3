@@ -2,6 +2,7 @@
 
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
+const { parseFrame, stripProviderPrefix } = require('./frames.js');
 const { ompAgentDir } = require('./paths.js');
 const { SettlementTracker, outputRecords } = require('./settlement.js');
 const { StopController, FRAME_BYTES } = require('./queue.js');
@@ -39,6 +40,7 @@ function createProxyPipeline(options) {
   let rlChild = null;
   let subagentSubscriptionSent = false;
   let stopped = false;
+  let inputEnded = false;
   let transportFailed = false;
   let awaitingPromptEvidence = false;
   const transportFailure = (reason) => {
@@ -71,7 +73,9 @@ function createProxyPipeline(options) {
     } catch (error) { transportFailure(`client output write failed: ${error.message}`); return false; }
   };
   const writeChild = (line) => {
-    if (stopped || stopController.fatal) return;
+    // OMP can still send ready, subscription or task events while draining.
+    // These must not trigger new writes after the client half-closes.
+    if (stopped || inputEnded || stopController.fatal) return;
     try {
       if (childIn.destroyed || childIn.writableEnded) throw Error('OMP stdin closed');
       if (stopController.transaction && (childIn.writableLength || 0) + Buffer.byteLength(line) > FRAME_BYTES) {
@@ -86,6 +90,7 @@ function createProxyPipeline(options) {
     write: writeChild,
     owner: (reason) => {
       doctor.stop();
+      commandBridge.dispose();
       // Retire admission before best-effort finite Stop diagnostics. Already
       // queued readline callbacks are also guarded by the fatal latch.
       options.onFatalStop(reason);
@@ -158,8 +163,7 @@ function createProxyPipeline(options) {
       const trimmed = line.trim();
       if (!trimmed) return;
       if (stopped || stopController.fatal) return;
-      let request;
-      try { request = JSON.parse(trimmed); } catch { request = null; }
+      const request = parseFrame(trimmed);
       const hadStop = !!stopController.transaction || stopController.suppressTerminal || stopController.abortedTerminalPending;
       if (request && stopController.upstream(request)) return;
       if (request?.type === 'prompt' || request?.type === 'abort_and_prompt') {
@@ -168,9 +172,8 @@ function createProxyPipeline(options) {
       }
 
       // 1. Notify settlement tracker of incoming turn commands; a manual
-      //    compact request also synthesizes a downstream compaction_start
-      //    (omp's manual compact emits no compaction events of its own).
-      const upstreamResult = settlementTracker.handleUpstreamFrame(trimmed);
+      //    compact request also synthesizes a downstream compaction_start.
+      const upstreamResult = settlementTracker.handleUpstreamFrame(trimmed, request);
       if (upstreamResult && upstreamResult.emit) {
         emit(upstreamResult.emit);
       }
@@ -181,52 +184,20 @@ function createProxyPipeline(options) {
       // cancelled), so it can stay armed across the new turn without
       // touching the new turn's spawns. Runs after handleUpstreamFrame so
       // the sweep arms before any disarm.
-      if (
-        /"type":\s*"prompt"/.test(trimmed)
-        && !/"type":\s*"abort_and_prompt"/.test(trimmed)
-      ) {
-        subagentBridge.disarmAbort();
-      }
+      if (request?.type === 'prompt') subagentBridge.disarmAbort();
 
-      // 3. Serve get_commands from OMP's live catalog (translated to the Pi
-      //    dialect) instead of an empty list — this populates T3's `/` and `$`
-      //    menus with OMP's builtins and skills.
-      if (trimmed.includes('"type":"get_commands"') || trimmed.includes('"type": "get_commands"')) {
-        let reqId = '1';
-        try {
-          const parsed = JSON.parse(trimmed);
-          // Echo the id with its original JSON type — T3 correlates by value.
-          if (parsed.id !== undefined && parsed.id !== null) reqId = parsed.id;
-        } catch {
-          const m = trimmed.match(/"id"\s*:\s*("([^"]+)"|(\d+))/);
-          if (m) reqId = m[2] !== undefined ? m[2] : m[3];
-        }
-        commandBridge.answerGetCommands(
-          reqId,
-          writeChild,
-          emit
-        );
+      // Serve the live slash/skill menu in Pi's dialect. Echo numeric zero too.
+      if (request?.type === 'get_commands') {
+        commandBridge.answerGetCommands(request.id ?? '1', writeChild, emit);
         return;
       }
 
-      // 4. Normalize set_model if redundant provider prefix is present (e.g. from existing thread state)
-      if (trimmed.includes('"type":"set_model"') || trimmed.includes('"type": "set_model"')) {
-        try {
-          const parsed = JSON.parse(trimmed);
-          if (parsed && parsed.type === 'set_model' && parsed.provider && typeof parsed.modelId === 'string') {
-            let cleanId = parsed.modelId;
-            const prefix = `${parsed.provider}/`;
-            while (cleanId.startsWith(prefix) && cleanId.length > prefix.length) {
-              cleanId = cleanId.slice(prefix.length);
-            }
-            if (cleanId !== parsed.modelId) {
-              parsed.modelId = cleanId;
-              writeChild(JSON.stringify(parsed) + '\n');
-              return;
-            }
-          }
-        } catch {
-          // Fall through to default passthrough
+      if (request?.type === 'set_model' && request.provider && typeof request.modelId === 'string') {
+        const cleanId = stripProviderPrefix(request.modelId, request.provider);
+        if (cleanId !== request.modelId) {
+          request.modelId = cleanId;
+          writeChild(JSON.stringify(request) + '\n');
+          return;
         }
       }
 
@@ -238,8 +209,7 @@ function createProxyPipeline(options) {
     rlChild.on('line', (line) => {
       const trimmed = line.trim();
       if (stopped || stopController.fatal) return;
-      let frame;
-      try { frame = JSON.parse(trimmed); } catch { frame = null; }
+      const frame = parseFrame(trimmed);
       if (frame && stopController.internal(frame, line)) return;
       // RPC waiter destination wins over response command, including commands
       // recognized by other adapters. Preserve command/ID/outcome verbatim.
@@ -258,7 +228,7 @@ function createProxyPipeline(options) {
         stopController.suppressTerminal = false;
       }
       // Catalogs come only from this running session, never a CLI/cache substitute.
-      const modelResult = modelManager.handleDownstreamFrame(line);
+      const modelResult = modelManager.handleDownstreamFrame(line, frame);
       if (modelResult.handled) {
         if (modelResult.fatal) transportFailure(modelResult.fatal);
         else emit(modelResult.line);
@@ -266,7 +236,7 @@ function createProxyPipeline(options) {
       }
       // 0. On the child's ready frame, opt into subagent frame forwarding so
       //    the bridge can enrich T3's subagent cards with live status/text.
-      if (!subagentSubscriptionSent && trimmed.includes('"type":"ready"')) {
+      if (!subagentSubscriptionSent && frame?.type === 'ready') {
         subagentSubscriptionSent = true;
         writeChild(JSON.stringify({ type: 'set_subagent_subscription', level: 'events' }) + '\n');
       }
@@ -274,19 +244,16 @@ function createProxyPipeline(options) {
       // 0.2 The subscription confirmation means omp's subagent event bus is
       //     now live: reconcile once against the authoritative snapshot so
       //     children spawned before the subscription are not invisible.
-      if (
-        trimmed.includes('"command":"set_subagent_subscription"') ||
-        trimmed.includes('"command": "set_subagent_subscription"')
-      ) {
+      if (frame?.type === 'response' && frame.command === 'set_subagent_subscription' && frame.success === true) {
         requestSubagentRefresh();
       }
 
       // 0.5 Contract doctor: arms the settle watchdog on OMP's settlement
       //     announcement, clears it on session_settled.
-      doctor.observeDownstream(trimmed);
+      doctor.observeDownstream(trimmed, frame);
 
       // 1. Check settlement tracker (session_settled -> agent_settled, prompt_result)
-      const settleResult = settlementTracker.handleDownstreamFrame(trimmed);
+      const settleResult = settlementTracker.handleDownstreamFrame(trimmed, frame);
       if (settleResult.handled) {
         if (!settleResult.suppress && settleResult.emit) {
           emit(settleResult.emit);
@@ -296,7 +263,7 @@ function createProxyPipeline(options) {
 
       // 2. Check command bridge (catalog pushes, injected refresh responses,
       //    local command_output -> rendered turn output)
-      const cmdResult = commandBridge.handleDownstreamFrame(trimmed);
+      const cmdResult = commandBridge.handleDownstreamFrame(trimmed, frame);
       if (cmdResult.handled) {
         if (cmdResult.emit) {
           emit(cmdResult.emit);
@@ -306,18 +273,14 @@ function createProxyPipeline(options) {
 
       // 3. Check subagent bridge (subagent_* events, task tool-card
       //    status lines, and responses to bridge-injected ompt3-sub-* RPC)
-      if (trimmed.includes('ompt3-sub-')) {
-        try {
-          const bridgeResp = subagentBridge.handleBridgeResponse(JSON.parse(trimmed));
-          if (bridgeResp.handled) {
-            if (bridgeResp.emit) emit(bridgeResp.emit);
-            return;
-          }
-        } catch {
-          // Malformed: fall through to the normal subagent path.
+      if (frame?.type === 'response' && typeof frame.id === 'string' && frame.id.startsWith('ompt3-sub-')) {
+        const bridgeResp = subagentBridge.handleBridgeResponse(frame);
+        if (bridgeResp.handled) {
+          if (bridgeResp.emit) emit(bridgeResp.emit);
+          return;
         }
       }
-      const subResult = subagentBridge.handleDownstreamFrame(trimmed);
+      const subResult = subagentBridge.handleDownstreamFrame(trimmed, frame);
       if (subResult.handled) {
         if (subResult.line) emit(subResult.line);
         // A new task tool call opened, or an ambiguous child update was
@@ -333,8 +296,20 @@ function createProxyPipeline(options) {
     rlChild.on('close', () => {
       if (!stopped && stopController.transaction) stopController.fail('OMP stdout EOF');
     });
-    rlClient.on('close', () => {
-      if (!stopped && stopController.transaction) stopController.fail('client input EOF during Stop');
+    rlClient.once('close', () => {
+      if (stopped || stopController.fatal) return;
+      // A pending Stop owns failure. Sending EOF here could execute the
+      // very queue the user asked to withdraw before the owner can kill it.
+      if (stopController.transaction) {
+        stopController.fail('client input EOF during Stop');
+        return;
+      }
+      inputEnded = true;
+      try {
+        if (!childIn.destroyed && !childIn.writableEnded) childIn.end();
+      } catch (error) {
+        transportFailure(`OMP stdin close failed: ${error.message}`);
+      }
     });
     clientIn.on('error', (error) => transportFailure(`client input error: ${error.message}`));
     childOut.on('error', (error) => transportFailure(`OMP stdout error: ${error.message}`));
@@ -346,6 +321,7 @@ function createProxyPipeline(options) {
     if (stopped) return;
     stopController.dispose();
     stopped = true;
+    commandBridge.dispose();
     if (rlClient) rlClient.close();
     if (rlChild) rlChild.close();
     doctor.stop();

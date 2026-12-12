@@ -77,6 +77,45 @@ test('ignores unrelated frames and other event types entirely', () => {
   assert.equal(bridge.handleDownstreamFrame(JSON.stringify({ type: 'session_settled' })).handled, false);
 });
 
+test('an unrelated name on a non-task tool never creates a task card', () => {
+  const bridge = new SubagentBridge();
+  const frame = { type: 'tool_execution_start', toolCallId: 'bash-id', toolName: 'bash', name: 'task', tool: 'task' };
+  assert.equal(bridge.handleDownstreamFrame(JSON.stringify(frame)).handled, false);
+  assert.equal(bridge.openCalls.size, 0);
+});
+
+test('every consumed frame type passes the type gate; unrelated frames pass through', () => {
+  const bridge = new SubagentBridge();
+  // One sample line per consumed frame type: each must reach its handler
+  // (handled:true) despite the pre-parse gate.
+  const consumed = [
+    '{"type":"tool_execution_start","toolCallId":"call_g","toolName":"task","args":{}}',
+    '{"type":"tool_execution_update","toolCallId":"call_g","toolName":"task","partialResult":{"content":[]}}',
+    '{"type":"subagent_lifecycle","payload":{"parentToolCallId":"call_g","id":"g1","index":0,"status":"running"}}',
+    '{"type":"subagent_progress","payload":{"parentToolCallId":"call_g","progress":{"id":"g1","index":0,"status":"running"}}}',
+    '{"type":"subagent_event","payload":{"parentToolCallId":"call_g","id":"g1","event":{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}}}',
+    '{"type":"tool_execution_end","toolCallId":"call_g","toolName":"task","result":{"content":[]}}'
+  ];
+  for (const line of consumed) {
+    assert.equal(bridge.handleDownstreamFrame(line).handled, true, `${JSON.parse(line).type} passes the gate`);
+  }
+
+  // Refused before the parse: a token delta and an unrelated frame return
+  // unhandled, and a non-JSON line that names no consumed family cannot
+  // throw.
+  assert.deepEqual(
+    bridge.handleDownstreamFrame(JSON.stringify({ type: 'message_update', text_delta: 'Hello' })),
+    { handled: false }
+  );
+  assert.deepEqual(bridge.handleDownstreamFrame(JSON.stringify({ type: 'session_settled' })), { handled: false });
+  assert.deepEqual(bridge.handleDownstreamFrame('totally not JSON'), { handled: false });
+  assert.deepEqual(
+    bridge.handleDownstreamFrame('{"type":"subagent_lifecycle","payload":'),
+    { handled: false },
+    'a non-JSON line naming a consumed family still passes through unhandled'
+  );
+});
+
 // --- Status-line synthesis from subagent_* frames ---
 
 test('subagent frames synthesize a task-card status line update', () => {

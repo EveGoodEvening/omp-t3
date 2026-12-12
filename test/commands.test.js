@@ -45,6 +45,26 @@ test('available_commands_update push is cached and suppressed', () => {
   assert.strictEqual(bridge.commands.length, CATALOG.length);
 });
 
+test('a frame that only quotes the catalog-push literal reaches T3', () => {
+  const bridge = new CommandBridge();
+  const quoting = bridge.handleDownstreamFrame(JSON.stringify({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'text_delta',
+      contentIndex: 0,
+      delta: 'omp pushes {"type":"available_commands_update"} at startup'
+    }
+  }));
+  assert.strictEqual(quoting.handled, false);
+  const malformed = bridge.handleDownstreamFrame('not json with "available_commands_update" inside');
+  assert.strictEqual(malformed.handled, false);
+  const push = bridge.handleDownstreamFrame(
+    JSON.stringify({ type: 'available_commands_update', commands: CATALOG })
+  );
+  assert.strictEqual(push.handled, true);
+  assert.strictEqual(bridge.commands.length, CATALOG.length);
+});
+
 // OMP serves skill commands without any path, but T3's Pi driver needs the
 // real SKILL.md location to inline `$name` / `@name` mentions and to scope
 // them; without it T3 falls back to a dangling `pi:skill:<name>` string.
@@ -70,16 +90,21 @@ test('resolveSkillPath falls back to the user home root', () => {
   const os = require('node:os');
   const fs = require('node:fs');
   const path = require('node:path');
-  const realHome = os.homedir();
-  const homeSkills = path.join(realHome, '.agents', 'skills', `ompt3-home-skill-${process.pid}`);
+  // A throwaway HOME keeps the fixture out of the real user directory.
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-home-'));
+  const homeSkills = path.join(fakeHome, '.agents', 'skills', 'ompt3-home-skill');
   const homeFile = path.join(homeSkills, 'SKILL.md');
-  fs.mkdirSync(homeSkills, { recursive: true });
-  fs.writeFileSync(homeFile, '---\nname: probe\n---\n');
+  const previousHome = process.env.HOME;
+  process.env.HOME = fakeHome;
   try {
-    const resolved = resolveSkillPath('skill:ompt3-home-skill-' + process.pid, '/nonexistent-cwd');
+    fs.mkdirSync(homeSkills, { recursive: true });
+    fs.writeFileSync(homeFile, '---\nname: probe\n---\n');
+    const resolved = resolveSkillPath('skill:ompt3-home-skill', '/nonexistent-cwd');
     assert.deepEqual(resolved, { path: homeFile, scope: 'user' });
   } finally {
-    fs.rmSync(homeSkills, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 
@@ -166,6 +191,17 @@ test('cold cache answers empty after the refresh timeout', async () => {
   const parsed = JSON.parse(answer);
   assert.strictEqual(parsed.id, 'late');
   assert.deepStrictEqual(parsed.data.commands, []);
+});
+
+test('dispose() cancels a pending refresh so done never fires', async () => {
+  const bridge = new CommandBridge({ refreshTimeoutMs: 20 });
+  let answer = null;
+  bridge.answerGetCommands('stopped', () => {}, (line) => { answer = line; });
+  assert.strictEqual(answer, null);
+  bridge.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.strictEqual(answer, null, 'the timeout must not deliver after dispose()');
+  assert.strictEqual(bridge.pendingRefresh, null);
 });
 
 test('command_output is re-emitted as a fenced markdown block with ANSI stripped', () => {

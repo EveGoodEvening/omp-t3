@@ -1,5 +1,7 @@
 'use strict';
 
+const { parseFrame } = require('./frames.js');
+
 /**
  * Tracks turn lifecycle state and harmonizes settlement between OMP and T3 Code.
  */
@@ -10,6 +12,8 @@ class SettlementTracker {
     // handler awaits the whole compaction and answers with a single response
     // record - it never emits auto_compaction_start/end for manual compaction.
     this.pendingManualCompact = false;
+    this.manualCompactId = undefined;
+    this.manualCompactOutcome = null;
     // Held auto_compaction_start line awaiting its end frame (skipped-pair
     // suppression - see handleDownstreamFrame).
     this.bufferedCompactionStart = null;
@@ -71,16 +75,15 @@ class SettlementTracker {
    * @returns {{ emit?: string } | null} emit: synthesized downstream line(s)
    *   the proxy must write to T3 Code (compaction_start for manual compacts).
    */
-  handleUpstreamFrame(line) {
-    if (
-      line.includes('"type":"compact"') ||
-      line.includes('"type": "compact"')
-    ) {
+  handleUpstreamFrame(line, request = parseFrame(line)) {
+    if (request?.type === 'compact') {
       // T3 renders compaction UI solely from compaction_start/compaction_end
       // events and ignores a success:true compact response, so synthesize the
       // start card now; handleDownstreamFrame synthesizes the end card when
       // omp answers.
       this.pendingManualCompact = true;
+      this.manualCompactId = request.id;
+      this.manualCompactOutcome = null;
       return {
         emit: JSON.stringify({
           type: 'compaction_start',
@@ -89,13 +92,14 @@ class SettlementTracker {
         }) + '\n'
       };
     }
-    if (/"type":\s*"prompt"/.test(line)) {
+    if (request?.type === 'prompt') {
       this.lastPromptStatus = null;
       this.sawCycleThisTurn = false;
       this.sawAbort = false;
       this.cycleActive = false;
       this.settledThisCycle = false;
-    } else if (/"type":\s*"abort(_and_prompt)?"/.test(line)) {
+    } else if (request?.type === 'abort' || request?.type === 'abort_and_prompt') {
+      this.bufferedCompactionStart = null;
       this.lastPromptStatus = 'aborted';
       this.sawAbort = true;
       // Subagent stop translation must land while T3's turn is still
@@ -118,58 +122,36 @@ class SettlementTracker {
     return null;
   }
 
-  /**
-   * Completes the synthesized manual-compaction event pair: when omp's
-   * `command:"compact"` response crosses downstream, emit a Pi-contract
-   * `compaction_end` before it. The response itself is still forwarded
-   * (T3 matches it to clear its in-flight flag and schedule its settle probe).
-   * @param {string} line Raw line emitted by OMP
-   * @returns {{ handled: boolean, suppress?: boolean, emit?: string }}
-   */
-  handleManualCompactResponse(line) {
-    if (!this.pendingManualCompact) return { handled: false };
-    if (
-      !line.includes('"type":"response"') &&
-      !line.includes('"type": "response"')
-    ) return { handled: false };
-    if (
-      !line.includes('"command":"compact"') &&
-      !line.includes('"command": "compact"')
-    ) return { handled: false };
+  // T3 treats a failed compact response as a failed turn if the card is
+  // already closed. For an explicit skip, forward it while the card is open
+  // and then close with the reason. Aborts and legacy responses close first.
+  handleManualCompactResponse(line, frame = parseFrame(line)) {
+    if (!this.pendingManualCompact || frame?.type !== 'response' || frame.command !== 'compact') {
+      return { handled: false };
+    }
+    if (this.manualCompactId != null && frame.id != null && frame.id !== this.manualCompactId) {
+      return { handled: false };
+    }
 
+    const outcome = this.manualCompactOutcome;
     this.pendingManualCompact = false;
-    let end;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed.success === false) {
-        end = {
-          type: 'compaction_end',
-          aborted: false,
-          willRetry: false,
-          errorMessage:
-            (parsed.error && typeof parsed.error === 'string' && parsed.error) ||
-            'omp context compaction failed.'
-        };
-      } else {
-        const data = parsed.data && typeof parsed.data === 'object' ? parsed.data : {};
-        const result = {
-          summary:
-            (typeof data.summary === 'string' && data.summary) ||
-            'Context compacted.'
-        };
-        if (typeof data.tokensBefore === 'number' && data.tokensBefore >= 0) {
-          result.tokensBefore = Math.floor(data.tokensBefore);
-        }
-        end = { type: 'compaction_end', aborted: false, willRetry: false, result };
+    this.manualCompactId = undefined;
+    this.manualCompactOutcome = null;
+    const end = { type: 'compaction_end', aborted: outcome?.aborted === true, willRetry: false };
+    const error = typeof frame.error === 'string' && frame.error;
+    if (!end.aborted && outcome?.skipped) {
+      end.result = { summary: error || outcome.reason || 'Compaction skipped.' };
+      return { handled: true, emit: line + '\n' + JSON.stringify(end) + '\n' };
+    }
+    // Cancelled cards have neither a result nor an error.
+    if (!end.aborted && frame.success === false) {
+      end.errorMessage = error || outcome?.reason || 'omp context compaction failed.';
+    } else if (!end.aborted) {
+      const data = frame.data || {};
+      end.result = { summary: (typeof data.summary === 'string' && data.summary) || 'Context compacted.' };
+      if (typeof data.tokensBefore === 'number' && data.tokensBefore >= 0) {
+        end.result.tokensBefore = Math.floor(data.tokensBefore);
       }
-    } catch {
-      // Non-JSON response shape: still close the card so the T3 turn can settle
-      end = {
-        type: 'compaction_end',
-        aborted: false,
-        willRetry: false,
-        errorMessage: 'omp context compaction ended unexpectedly.'
-      };
     }
     return { handled: true, emit: JSON.stringify(end) + '\n' + line + '\n' };
   }
@@ -190,59 +172,59 @@ class SettlementTracker {
    * @param {string} line Raw line emitted by OMP
    * @returns {{ handled: boolean, suppress?: boolean, emit?: string }}
    */
-  handleDownstreamFrame(line) {
-    // Complete a synthesized manual-compaction pair when omp answers compact
-    if (this.pendingManualCompact) {
-      const compactResult = this.handleManualCompactResponse(line);
-      if (compactResult.handled) {
-        return compactResult;
-      }
+  handleDownstreamFrame(line, parsed = parseFrame(line)) {
+    if (!parsed) return { handled: false };
+    if (this.pendingManualCompact && parsed.type === 'response' && parsed.command === 'compact') {
+      return this.handleManualCompactResponse(line, parsed);
     }
 
-    // Agent cycle boundaries. Top-level type comparison (never substring):
-    // subagent_event payload events embed {"type":"agent_end"} for CHILD
-    // sessions, and those frames must still reach the subagent bridge.
-    if (line.includes('"agent_start"') || line.includes('"agent_end"')) {
-      let parsed = null;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        parsed = null;
+    // OMP 19 emits its own lifecycle around a manual request. Only the
+    // request and its response own the Pi card, including on older OMP.
+    if (parsed.type === 'manual_compaction_start' || parsed.type === 'manual_compaction_end') {
+      if (this.pendingManualCompact && parsed.type === 'manual_compaction_end') {
+        this.manualCompactOutcome = {
+          skipped: parsed.skipped === true,
+          aborted: parsed.aborted === true,
+          reason: typeof parsed.errorMessage === 'string' ? parsed.errorMessage : null
+        };
       }
-      if (parsed && parsed.type === 'agent_start') {
-        this.cycleActive = true;
-        this.sawCycleThisTurn = true;
-        this.settledThisCycle = false;
-        this.sawAbort = typeof this.abortPending === 'function' && this.abortPending();
-        return { handled: false };
+      return { handled: true, suppress: true };
+    }
+
+    // Only top-level agent events own this cycle. Child events are nested.
+    if (parsed.type === 'agent_start') {
+      this.bufferedCompactionStart = null;
+      this.cycleActive = true;
+      this.sawCycleThisTurn = true;
+      this.settledThisCycle = false;
+      this.sawAbort = typeof this.abortPending === 'function' && this.abortPending();
+      return { handled: false };
+    }
+    if (parsed.type === 'agent_end' && this.cycleActive) {
+      this.cycleActive = false;
+      if (this.sawAbort) {
+        // The abort finalized this cycle: T3 finalizes interrupted turns
+        // on agent_settled, and no session_settled follows while pending
+        // work remains, so synthesize the terminal now. Forward agent_end
+        // untouched (byte-passthrough invariant), then append it.
+        // sawAbort only (never lastPromptStatus): the abort flag is set by
+        // this cycle's upstream abort frame and cleared by the next
+        // agent_start - lastPromptStatus belongs to the previous turn and
+        // must not turn a later wake cycle into a spurious aborted settle.
+        this.settledThisCycle = true;
+        return {
+          handled: true,
+          suppress: false,
+          emit:
+            line + '\n' +
+            JSON.stringify({ type: 'agent_settled', aborted: true }) + '\n'
+        };
       }
-      if (parsed && parsed.type === 'agent_end' && this.cycleActive) {
-        this.cycleActive = false;
-        if (this.sawAbort) {
-          // The abort finalized this cycle: T3 finalizes interrupted turns
-          // on agent_settled, and no session_settled follows while pending
-          // work remains, so synthesize the terminal now. Forward agent_end
-          // untouched (byte-passthrough invariant), then append it.
-          // sawAbort only (never lastPromptStatus): the abort flag is set by
-          // this cycle's upstream abort frame and cleared by the next
-          // agent_start - lastPromptStatus belongs to the previous turn and
-          // must not turn a later wake cycle into a spurious aborted settle.
-          this.settledThisCycle = true;
-          return {
-            handled: true,
-            suppress: false,
-            emit:
-              line + '\n' +
-              JSON.stringify({ type: 'agent_settled', aborted: true }) + '\n'
-          };
-        }
-        // Normal cycle end. Do NOT settle here: while background work is
-        // pending, omp withholds session_settled and the wake cycle that
-        // delivers the results must stream into this still-active T3 run.
-        // The session_settled translation below is the single settle point
-        // once omp reports the session drained.
-        return { handled: false };
-      }
+      // Normal cycle end. Do NOT settle here: while background work is
+      // pending, omp withholds session_settled and the wake cycle that
+      // delivers the results must stream into this still-active T3 run.
+      // The session_settled translation below is the single settle point
+      // once omp reports the session drained.
       return { handled: false };
     }
 
@@ -251,50 +233,20 @@ class SettlementTracker {
     // no session_settled ever follow, and T3's own command-only settle probe
     // is suppressed once the turn has rendered output. Synthesize the
     // terminal agent_settled here; forward the original response untouched.
-    if (line.includes('"agentInvoked":false')) {
-      try {
-        const parsed = JSON.parse(line);
-        if (
-          parsed.type === 'response' &&
-          parsed.command === 'prompt' &&
-          parsed.success === true &&
-          parsed.data &&
-          parsed.data.agentInvoked === false
-        ) {
-          return {
-            handled: true,
-            suppress: false,
-            emit:
-              line + '\n' +
-              JSON.stringify({ type: 'agent_settled', aborted: this.lastPromptStatus === 'aborted' }) + '\n'
-          };
-        }
-      } catch {
-        // Fall through to the other handlers.
-      }
+    if (parsed.type === 'response' && parsed.command === 'prompt' &&
+        parsed.success === true && parsed.data?.agentInvoked === false) {
+      return {
+        handled: true,
+        suppress: false,
+        emit: line + '\n' +
+          JSON.stringify({ type: 'agent_settled', aborted: this.lastPromptStatus === 'aborted' }) + '\n'
+      };
     }
 
-    // Check for prompt_result
-    if (line.includes('"type":"prompt_result"') || line.includes('"type": "prompt_result"')) {
-      let status = null;
-      let agentInvoked = false;
-      let parsedSessionSettled;
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed.status) {
-          this.lastPromptStatus = parsed.status;
-          status = parsed.status;
-        }
-        agentInvoked = parsed.agentInvoked === true;
-        parsedSessionSettled = parsed.sessionSettled;
-      } catch {
-        // Fallback simple regex if malformed
-        if (line.includes('"aborted"')) {
-          this.lastPromptStatus = status = 'aborted';
-        } else if (line.includes('"completed"')) {
-          this.lastPromptStatus = status = 'completed';
-        }
-      }
+    if (parsed.type === 'prompt_result') {
+      const { status, sessionSettled: parsedSessionSettled } = parsed;
+      const agentInvoked = parsed.agentInvoked === true;
+      if (status) this.lastPromptStatus = status;
       // Fallback settle for turns whose agent frames were never observed
       // (e.g. the shim attached mid-turn): without it the turn would hang
       // until session_settled. Two gates keep it from settling a healthy
@@ -321,7 +273,7 @@ class SettlementTracker {
     }
 
     // Check for session_settled -> translate to agent_settled
-    if (line.includes('"type":"session_settled"') || line.includes('"type": "session_settled"')) {
+    if (parsed.type === 'session_settled') {
       const isAborted = this.lastPromptStatus === 'aborted';
       const synthesized = JSON.stringify({
         type: 'agent_settled',
@@ -342,14 +294,9 @@ class SettlementTracker {
     // output, so the alias must carry both: while work is pending the probe
     // keeps the T3 run open, and the drain -> wake -> session_settled
     // sequence finalizes it with the results inside the same run.
-    if (line.includes('"command":"get_state"') || line.includes('"command": "get_state"')) {
-      try {
-        const parsed = JSON.parse(line);
-        const projected = this.projectStateResponse(parsed);
-        if (projected) return { handled: true, emit: projected };
-      } catch {
-        // Fall through to passthrough
-      }
+    if (parsed.command === 'get_state') {
+      const projected = this.projectStateResponse(parsed);
+      if (projected) return { handled: true, emit: projected };
     }
 
     // omp renames pi's compaction events with an auto_ prefix. Auto-compaction
@@ -359,64 +306,20 @@ class SettlementTracker {
     // compaction_end without `result` as "Context compaction failed", so
     // skipped pairs MUST never surface. Buffer each start and drop the pair
     // when the end reports skipped:true; forward real pairs together.
-    if (line.includes('"type":"auto_compaction_start"') || line.includes('"type": "auto_compaction_start"')) {
-      this.bufferedCompactionStart = line;
+    if (parsed.type === 'auto_compaction_start') {
+      this.bufferedCompactionStart = JSON.stringify({ ...parsed, type: 'compaction_start' }) + '\n';
       return { handled: true, suppress: true };
     }
-    if (line.includes('"type":"auto_compaction_end"') || line.includes('"type": "auto_compaction_end"')) {
-      const startLine = this.bufferedCompactionStart;
+    if (parsed.type === 'auto_compaction_end') {
+      const start = this.bufferedCompactionStart;
       this.bufferedCompactionStart = null;
-      if (this.isSkippedCompaction(line)) {
-        return { handled: true, suppress: true };
-      }
-      const endLine = this.renameType(line, 'compaction_end');
-      if (!startLine) {
-        return { handled: true, emit: endLine };
-      }
-      return { handled: true, emit: this.renameType(startLine, 'compaction_start') + endLine };
+      if (parsed.skipped === true) return { handled: true, suppress: true };
+      const end = JSON.stringify({ ...parsed, type: 'compaction_end' }) + '\n';
+      return { handled: true, emit: (start || '') + end };
     }
 
-    // Suppress OMP-specific internal advisor_cost_changed
-    if (line.includes('"type":"advisor_cost_changed"') || line.includes('"type": "advisor_cost_changed"')) {
-      return { handled: true, suppress: true };
-    }
-
-    // Passthrough
+    if (parsed.type === 'advisor_cost_changed') return { handled: true, suppress: true };
     return { handled: false };
-  }
-
-  /**
-   * Checks whether an auto_compaction_end reports a skipped (not applied)
-   * attempt. omp's cascade emits these constantly; they are progress noise,
-   * not failures.
-   * @param {string} line Raw auto_compaction_end line
-   * @returns {boolean}
-   */
-  isSkippedCompaction(line) {
-    if (line.includes('"skipped":true') || line.includes('"skipped": true')) {
-      return true;
-    }
-    try {
-      return JSON.parse(line).skipped === true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Renames the type field of a JSON line, preserving all other fields.
-   * @param {string} line Raw JSON line
-   * @param {string} type New type value
-   * @returns {string}
-   */
-  renameType(line, type) {
-    try {
-      const parsed = JSON.parse(line);
-      parsed.type = type;
-      return JSON.stringify(parsed) + '\n';
-    } catch {
-      return line.replace(/"type":\s*"auto_compaction_(start|end)"/, `"type":"${type}"`) + '\n';
-    }
   }
 }
 
@@ -425,8 +328,7 @@ class SettlementTracker {
 // the prefix must never be retained with its terminal suffix.
 function outputRecords(batch) {
   return batch.split('\n').filter((line) => line.length > 0).map((line) => {
-    let frame;
-    try { frame = JSON.parse(line); } catch { frame = null; }
+    const frame = parseFrame(line);
     return { frame, line: line + '\n', terminal: frame?.type === 'agent_settled' };
   });
 }

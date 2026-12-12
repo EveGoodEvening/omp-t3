@@ -1,11 +1,11 @@
 'use strict';
 
 const { randomBytes } = require('node:crypto');
+const { FRAME_BYTES } = require('./frames.js');
 const { notifyFrame } = require('./notices.js');
 
 const RESTORE_MS = 1000;
 const FOLLOWER_MS = 500;
-const FRAME_BYTES = 1024 * 1024;
 const TERMINAL_BYTES = 16 * 1024;
 const STATE_COUNT = 16;
 const encode = (frame) => JSON.stringify(frame) + '\n';
