@@ -26,7 +26,7 @@ test('--check uses literal executable and inherited process context; failures ex
   }
   assert.equal(fs.existsSync(fixture.env.SHELL_MARKER), false);
   assert.equal(fs.readlinkSync(path.join(fixture.env.HOME, '.pi/agent/sessions')),
-    path.join(fixture.env.HOME, '.omp/agent/sessions'));
+    path.join(fixture.env.PI_CODING_AGENT_DIR, 'sessions'));
 
   for (const scenario of ['nonzero', 'invalid', 'malformed', 'empty', 'oversize']) {
     fixture.scenario(scenario);

@@ -2,8 +2,8 @@
 
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const os = require('node:os');
 const path = require('node:path');
+const { atomicWriteFileSync, shimCacheDir } = require('./paths.js');
 const { delegateModelsRuntimeSource } = require('./delegate_models.js');
 
 // Keep this factory self-contained: the extension adapter embeds the same
@@ -114,17 +114,10 @@ function subagentPolicyArgs(policy, routingEnabled = false) {
   const identity = crypto.createHash('sha256').update(template).digest('hex');
   const source = template.replaceAll('__OMPT3_CONTRACT__', identity);
   const hash = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
-  const cacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-  const file = path.join(cacheDir, 'omp-t3', `subagent-policy-${hash}.ts`);
+  const file = path.join(shimCacheDir(), `subagent-policy-${hash}.ts`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== source) {
-    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tmp, source);
-      fs.renameSync(tmp, file);
-    } finally {
-      fs.rmSync(tmp, { force: true });
-    }
+    atomicWriteFileSync(file, source);
   }
   return { args: ['--extension', file], requiredHook: { file, identity } };
 }

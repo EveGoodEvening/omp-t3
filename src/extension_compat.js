@@ -19,7 +19,7 @@
  * the extension's own tool-ownership identity check (it resolves the loaded
  * extension's path against that env var) keeps matching.
  *
- * The copy lives under ~/.cache/omp-t3/ and is rewritten whenever the
+ * The copy lives under the shim's XDG cache and is rewritten whenever the
  * transformed output differs (T3 refreshes its own cache file on updates).
  * The copy also wraps delegate_task at the MCP client boundary: an omitted
  * target.model is filled from OMP's modelRoles.task / task.agentModelOverrides
@@ -30,9 +30,8 @@
  */
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { atomicWriteFileSync, ompAgentDir, shimCacheDir } = require('./paths.js');
 const { createSubagentPolicy, policyRuntimeSource } = require('./subagent_policy.js');
 const { delegateModelsRuntimeSource } = require('./delegate_models.js');
 
@@ -70,33 +69,35 @@ const GET_COMMANDS_REPLACEMENT = [
 
 function defaultCachePath() {
   const suffix = createSubagentPolicy().active ? '.policy' : '';
-  return path.join(os.homedir(), '.cache', 'omp-t3', `pi-t3-mcp-extension${suffix}.compat.ts`);
+  return path.join(shimCacheDir(), `pi-t3-mcp-extension${suffix}.compat.ts`);
 }
 
-/** OMP's local agent state lives here (the shim runs children with ~/.omp/agent). */
+/** OMP's local agent state lives here: the agent dir the shim gives its children. */
 function defaultAgentDbPath() {
-  return path.join(os.homedir(), '.omp', 'agent', 'agent.db');
+  return path.join(ompAgentDir(), 'agent.db');
 }
 
-/** Ledger key omp records startup-safety under: extension_startup:v1:<path>. */
-function deferralLedgerKey(extensionPath) {
-  return `extension_startup:v1:${extensionPath}`;
+/** Ledger key omp records startup-safety under: extension_startup:v<N>:<path>. */
+function deferralLedgerKey(extensionPath, version = 1) {
+  return `extension_startup:v${version}:${extensionPath}`;
 }
 
 /**
- * Reads omp's deferred-extension ledger row for the adapted compat copy
- * (feature 002 US8/FR12 --check verification).
+ * Reads omp's deferred-extension ledger row for the adapted compat copy.
  *
  * omp writes, into its local agent.db `cache` table, a row per extension it
- * has evaluated for deferred startup: value is
- * `{ fingerprint: "<bytes>:<mtimeMs>", deferrable: <bool> }`. After two
- * consecutive launches with an unchanged file the row exists with
+ * has evaluated for deferred startup: key is `extension_startup:v<N>:<path>`
+ * (N = omp's ledger format version, v1 -> v3 over releases), value is
+ * `{ fingerprint: "<bytes>:<mtimeMs>", deferrable: <bool> }`. Old-format rows
+ * stay behind when omp bumps N, so the highest-N row for the path is the live
+ * one. After two consecutive launches with an unchanged file that row has
  * `deferrable: true` — the proof that deferred loading is active and the
  * extension's tool registration is not delaying the first message.
  *
  * Best-effort by design: any failure (node:sqlite unavailable, db missing,
  * row absent) is reported as data, never thrown — `--check` degrades to WARN,
- * the proxy path never calls this.
+ * the proxy path never calls this. node:sqlite is required lazily here so
+ * every other command (and the whole suite) runs on Node without the module.
  * @param {{ extensionPath?: string, agentDbPath?: string }} [options]
  * @returns {{
  *   extensionPath: string, dbPath: string,
@@ -123,16 +124,41 @@ function readDeferralLedger(options = {}) {
     return result;
   }
 
+  let DatabaseSync;
   try {
-    const db = new DatabaseSync(dbPath);
+    ({ DatabaseSync } = require('node:sqlite'));
+  } catch {
+    result.error = `node:sqlite is unavailable on Node ${process.version} (needs 22.13 or newer)`;
+    return result;
+  }
+
+  try {
+    // The running session owns this database.
+    const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const row = db.prepare('SELECT value FROM cache WHERE key = ?').get(deferralLedgerKey(extensionPath));
-      if (row && typeof row.value === 'string') {
+      // Match the exact path (which may contain colons or SQL wildcards).
+      // An unreadable current row must not fall back to a stale valid one.
+      const rows = db.prepare("SELECT key, value FROM cache WHERE key GLOB 'extension_startup:v[0-9]*:*'");
+      let newest;
+      let newestVersion = 0;
+      for (const row of rows.iterate()) {
+        const match = /^extension_startup:v(\d+):/.exec(row.key);
+        if (!match || row.key.slice(match[0].length) !== extensionPath) continue;
+        const version = Number(match[1]);
+        if (!Number.isSafeInteger(version) || version <= newestVersion) continue;
+        newestVersion = version;
+        newest = row.value;
+      }
+      if (newestVersion > 0) {
         result.found = true;
         try {
-          const parsed = JSON.parse(row.value);
-          result.deferrable = parsed.deferrable === true;
-          result.fingerprint = typeof parsed.fingerprint === 'string' ? parsed.fingerprint : null;
+          const parsed = JSON.parse(newest);
+          if (typeof parsed?.deferrable !== 'boolean') {
+            result.error = 'ledger value has no boolean deferrable field';
+          } else {
+            result.deferrable = parsed.deferrable;
+            result.fingerprint = typeof parsed.fingerprint === 'string' ? parsed.fingerprint : null;
+          }
         } catch {
           result.error = 'ledger value is not valid JSON';
         }
@@ -239,13 +265,7 @@ async function adaptT3ExtensionArgs(ompArgs, options = {}) {
         // First run or cache cleared.
       }
       if (existing !== adapted) {
-        const tmp = `${cachePath}.${process.pid}.${require('node:crypto').randomBytes(4).toString('hex')}.tmp`;
-        try {
-          fs.writeFileSync(tmp, adapted);
-          fs.renameSync(tmp, cachePath);
-        } finally {
-          fs.rmSync(tmp, { force: true });
-        }
+        atomicWriteFileSync(cachePath, adapted);
       }
     } catch (err) {
       if (policy.active) throw new Error(`Cannot enforce subagent model policy: cannot write T3 extension ${cachePath}: ${err.message}`);
@@ -262,6 +282,7 @@ async function adaptT3ExtensionArgs(ompArgs, options = {}) {
 module.exports = {
   adaptT3ExtensionArgs,
   defaultAgentDbPath,
+  defaultCachePath,
   deferralLedgerKey,
   readDeferralLedger,
   T3_EXTENSION_BASENAME,

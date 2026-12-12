@@ -2,8 +2,7 @@
 
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
-const path = require('node:path');
-const os = require('node:os');
+const { ompAgentDir } = require('./paths.js');
 const { SettlementTracker, outputRecords } = require('./settlement.js');
 const { StopController, FRAME_BYTES } = require('./queue.js');
 const { HoldOpenTracker } = require('./notices.js');
@@ -50,7 +49,7 @@ function createProxyPipeline(options) {
       console.error(`[omp-t3] ${reason}`);
       // The same direct-process owner handles ordinary transport loss, without
       // inventing Stop replies. Signal before retiring readers or closing pipes.
-      options.onFatalStop(reason);
+      options.onFatalStop(reason, { preserveExitCode: true });
       clientIn.pause();
       stop();
     }
@@ -370,7 +369,7 @@ function createProviderOwner(child, { finish, diagnose = console.error, clock = 
   let failed = false;
   let exited = child.exitCode !== null || child.signalCode !== null;
   child.on('exit', () => { exited = true; });
-  const fail = (reason) => {
+  const fail = (reason, { preserveExitCode = false } = {}) => {
     if (failed) return;
     failed = true;
     try { child.kill('SIGKILL'); } catch (error) { diagnose(`[omp-t3] owned kill failed: ${error.message}`); }
@@ -378,7 +377,10 @@ function createProviderOwner(child, { finish, diagnose = console.error, clock = 
       diagnose(`[omp-t3] ${reason}; ${exited ? 'owned OMP exit observed' : 'termination unconfirmed'}`);
       child.stdin?.destroy();
       child.stdout?.destroy();
-      finish(1);
+      // EPIPE can beat the exit event when a registered child refuses startup.
+      // Preserve a real nonzero exit on ordinary transport loss. Stop and
+      // registration failures always belong to the shim.
+      finish(preserveExitCode && child.exitCode > 0 ? child.exitCode : 1);
     }, 250);
   };
   return { fail, get failed() { return failed; }, get exited() { return exited; } };
@@ -395,14 +397,14 @@ function createProviderOwner(child, { finish, diagnose = console.error, clock = 
 function spawnAndProxy(ompArgs, options = {}) {
   const ompPath = resolveOmpPath();
 
-  // Ensure ~/.pi/agent/sessions -> ~/.omp/agent/sessions symlink exists for T3 usage scraper
+  // Point the legacy Pi usage view at this launch's session directory.
   setupSessionSymlink(true);
 
   const doctor = new ContractDoctor({ shimVersion: pkg.version });
 
   const childEnv = {
     ...process.env,
-    PI_CODING_AGENT_DIR: path.join(os.homedir(), '.omp', 'agent')
+    PI_CODING_AGENT_DIR: ompAgentDir()
   };
   if (options.t3ExtensionPath) {
     childEnv.T3_PI_MCP_EXTENSION_PATH = options.t3ExtensionPath;

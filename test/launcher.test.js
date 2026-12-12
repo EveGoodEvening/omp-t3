@@ -50,7 +50,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 const event = value => fs.appendFileSync(process.env.EVENT_LOG, JSON.stringify({...value,at:Date.now()})+'\\n');
 fs.appendFileSync(process.env.LAUNCH_LOG, JSON.stringify(args)+'\\n');
-event({type:'start',pid:process.pid});
+event({type:'start',pid:process.pid,agentDir:process.env.PI_CODING_AGENT_DIR});
 process.on('exit', code => event({type:'exit',pid:process.pid,code}));
 if (process.env.SCENARIO === 'interrupt') process.on('SIGTERM', () => {event({type:'signal',signal:'SIGTERM'});process.exit(42);});
 (async () => {
@@ -88,7 +88,9 @@ if (process.env.SCENARIO === 'interrupt') process.on('SIGTERM', () => {event({ty
    if (scenario === 'earlier-missing' && !file.includes('earlier-cache')) continue;
    if (scenario === 'missing-hook') continue; // OMP can report load errors and continue.
    if (scenario === 'load-failure') fs.unlinkSync(file);
-   const extension = await import(file);
+   // The generated hook is JavaScript in a .ts file. Node 20 doesn't load
+   // that suffix, so run the same bytes as an ES module in this fixture.
+   const extension = await import('data:text/javascript;base64,' + fs.readFileSync(file).toString('base64'));
    extension.default({on(){if(scenario === 'registration-failure') throw Error('registration rejected');},
      getActiveTools:()=>['read','task','custom'],setActiveTools:async()=>{}});
    event({type:'registered'});
@@ -169,6 +171,42 @@ if (process.env.SCENARIO === 'interrupt') process.on('SIGTERM', () => {event({ty
   if (Number.isFinite(mainExitMs)) assert(mainExitMs <= shimExitMs, 'main exit precedes shim exit and cleanup');
   return { stdout, stderr, launches: read(log), history, status, elapsed, mainExitMs, shimExitMs };
 }
+
+for (const flag of ['--no-tools', '--no-tools=true']) {
+  test('T3 text generation omits both generated hooks and ask with policy on: ' + flag, async t => {
+    const r = await runLauncher(t, 'normal', ['--no-session', '--offline', '--no-extensions', flag], {
+      OMPT3_SUBAGENT_ALLOWED_MODELS: 'allowed'
+    });
+    assert.equal(r.status.code, 0, r.stderr);
+    assert.match(r.stdout, /"type":"ready"/);
+    assert.deepEqual(r.launches, [['--mode', 'rpc-ui', '--no-session', '--no-extensions', flag]]);
+  });
+}
+
+test('restricted launch refuses unguarded native task before spawning OMP', async t => {
+  const r = await runLauncher(t, 'normal', ['--no-tools', '--tools=task'], {
+    OMPT3_SUBAGENT_DISALLOWED_MODELS: 'blocked'
+  });
+  assert.equal(r.status.code, 1);
+  assert.match(r.stderr, /--no-tools cannot enforce/);
+  assert.deepEqual(r.launches, []);
+});
+
+test('explicit false keeps native ask and the required routing hook', async t => {
+  const r = await runLauncher(t, 'normal', ['--no-tools=false']);
+  assert.equal(r.status.code, 0, r.stderr);
+  assert.ok(r.launches[0].includes(require.resolve('../src/ask-extension.ts')));
+  assert.ok(r.history.some(e => e.type === 'registered'));
+});
+
+test('a configured agent directory reaches the single final OMP child', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-agent-dir-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const r = await runLauncher(t, 'normal', [], { PI_CODING_AGENT_DIR: path.relative(process.cwd(), dir) });
+  assert.equal(r.status.code, 0, r.stderr);
+  assert.equal(r.history.find(e => e.type === 'start').agentDir, dir);
+  assert.ok(fs.statSync(path.join(dir, 'sessions')).isDirectory());
+});
 
 test('sole final child reaches readiness beyond the former 900ms cutoff', async t => {
   const r = await runLauncher(t, 'slow', ['--append-system-prompt', 'USER RULE']);

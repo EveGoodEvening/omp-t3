@@ -1,11 +1,10 @@
 'use strict';
 
 const fs = require('node:fs');
-const crypto = require('node:crypto');
-const os = require('node:os');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const pkg = require('../package.json');
+const { atomicWriteFileSync, shimCacheDir } = require('./paths.js');
 const { createSubagentPolicy, subagentPolicyArgs } = require('./subagent_policy.js');
 
 /**
@@ -45,6 +44,13 @@ function appendSystemPrompt(args, text) {
  * @returns {{ action: string, ompArgs?: string[], options?: Record<string, any> }}
  */
 function parseArgs(argv) {
+  // Helper flags cannot silently swallow a launch or turn into an update.
+  const helpers = ['--version', '-v', '--help', '-h', '--check', '--setup-symlink'];
+  const helper = argv.find(arg => helpers.includes(arg));
+  if (helper && (argv.length > 2 || argv.some(arg => !helpers.includes(arg)))) {
+    throw new Error(`${helper} cannot be combined with other arguments; run omp-t3 ${helper} on its own`);
+  }
+
   // Self-update subcommand (feature 002 US8). T3's provider maintenance calls
   // `omp-t3 update --self`; per FR2 it must NEVER surface an unknown-option
   // error, so this match runs first, the flags are conserved for the bin
@@ -78,24 +84,19 @@ function parseArgs(argv) {
   // Rewrite arguments for OMP execution
   const rewritten = [];
   let modeFound = false;
-  const routingEnabled = process.env.OMPT3_DELEGATE_TASKS !== '0' &&
-    !argv.some(arg => arg === '--tools' || arg.startsWith('--tools='));
+  let toolsFound = false;
+  let toolsListHasTask = false;
+  let noTools = false;
+  let toolsEnabled = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
 
     if (arg === '--offline') {
-      // T3 Code (Pi driver) adds --offline to short-lived launches: the
-      // provider-manifest discovery probe and per-workspace command discovery
-      // both spawn `--mode rpc --no-session --offline`. Stock Pi knows the
-      // flag (no provider connections); omp does not and exits on sight, so
-      // the probe dies before answering get_state/get_commands and T3 caches
-      // an empty skill/slash-command catalog ("No skills found"). omp's RPC
-      // startup is already local for discovery purposes, so consume the hint
-      // (without disabling OMP's skills or extensions) rather than forward it.
+      // Pi's discovery and title-generation hint. Older OMP rejects it,
+      // newer OMP gives it a different meaning (auxiliary provider choice).
       continue;
     } else if (arg === '--mode') {
-      const modeValue = argv[i + 1];
       modeFound = true;
       i++; // skip next arg
 
@@ -106,6 +107,9 @@ function parseArgs(argv) {
       rewritten.push('--mode=rpc-ui');
     } else if (arg === '--tools' || arg.startsWith('--tools=')) {
       // An explicit tools list wins: the user scoped the toolset, we keep it.
+      toolsFound = true;
+      const list = arg === '--tools' ? argv[i + 1] || '' : arg.slice('--tools='.length);
+      toolsListHasTask ||= list.split(',').some(name => name.trim() === 'task');
       rewritten.push(arg);
       if (arg === '--tools' && i + 1 < argv.length) rewritten.push(argv[++i]);
     } else if (arg === '--append-system-prompt' || arg.startsWith('--append-system-prompt=')) {
@@ -117,6 +121,8 @@ function parseArgs(argv) {
         rewritten.push(arg);
       }
     } else {
+      if (arg === '--no-tools' || arg === '--no-tools=true') noTools = true;
+      if (arg === '--no-tools=false') toolsEnabled = true;
       rewritten.push(arg);
     }
   }
@@ -126,12 +132,22 @@ function parseArgs(argv) {
     rewritten.unshift('--mode', 'rpc-ui');
   }
 
-  // Routing is captured from original launch intent, independently of policy.
+  // OMP 19.2+ refuses *all* extensions in a restricted session. Explicit
+  // --tools can still enable native task there, without its policy guard.
   const modelPolicy = createSubagentPolicy();
-  appendSystemPrompt(rewritten, modelPolicy.prompt);
-  if (routingEnabled) appendSystemPrompt(rewritten, DELEGATION_POLICY);
-  const hook = subagentPolicyArgs(modelPolicy, routingEnabled);
-  rewritten.push(...hook.args);
+  if (noTools && toolsEnabled) throw new Error('Conflicting --no-tools values');
+  if (noTools && modelPolicy.active && toolsListHasTask) {
+    throw new Error('--no-tools cannot enforce the subagent model policy: OMP forbids the guard extension. Remove `task` from --tools or drop --no-tools.');
+  }
+  const routingEnabled = !noTools && !toolsFound && process.env.OMPT3_DELEGATE_TASKS !== '0';
+  let requiredHook;
+  if (!noTools) {
+    appendSystemPrompt(rewritten, modelPolicy.prompt);
+    if (routingEnabled) appendSystemPrompt(rewritten, DELEGATION_POLICY);
+    const hook = subagentPolicyArgs(modelPolicy, routingEnabled);
+    rewritten.push(...hook.args);
+    requiredHook = hook.requiredHook;
+  }
 
   // Opt-in native concurrency overlay on the sole final launch.
   const capArgs = subagentCapArgs(process.env.OMPT3_MAX_SUBAGENTS);
@@ -140,7 +156,8 @@ function parseArgs(argv) {
   return {
     action: 'proxy',
     ompArgs: rewritten,
-    delegation: { routingEnabled, requiredHook: hook.requiredHook }
+    noTools,
+    delegation: { routingEnabled, requiredHook }
   };
 }
 
@@ -150,8 +167,7 @@ function parseArgs(argv) {
  * file (no last-writer-wins), different caps get different files.
  */
 function subagentOverlayPath(max) {
-  const cacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-  return path.join(cacheDir, 'omp-t3', `subagent-limits-${max}.yml`);
+  return path.join(shimCacheDir(), `subagent-limits-${max}.yml`);
 }
 
 /**
@@ -192,14 +208,7 @@ function subagentCapArgs(rawValue) {
   try {
     const overlayPath = subagentOverlayPath(max);
     fs.mkdirSync(path.dirname(overlayPath), { recursive: true });
-    const tmp = `${overlayPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tmp, `task:\n  maxConcurrency: ${max}\n`);
-      fs.renameSync(tmp, overlayPath);
-    } catch (writeErr) {
-      fs.rmSync(tmp, { force: true });
-      throw writeErr;
-    }
+    atomicWriteFileSync(overlayPath, `task:\n  maxConcurrency: ${max}\n`);
     return ['--config', overlayPath];
   } catch (err) {
     console.error(`[omp-t3] OMPT3_MAX_SUBAGENTS=${max} ignored: cannot write the config overlay (${err.message}); launching without the cap.`);
@@ -218,8 +227,8 @@ function resolveOmpPath() {
 
   // Try which/where
   try {
-    const whichCmd = process.platform === 'win32' ? 'where omp' : 'which omp';
-    const resolved = execSync(whichCmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim().split('\n')[0];
+    const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+    const resolved = execFileSync(whichCmd, ['omp'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\r?\n/)[0];
     if (resolved && fs.existsSync(resolved)) {
       return resolved;
     }

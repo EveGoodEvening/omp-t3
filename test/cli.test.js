@@ -35,11 +35,9 @@ test('parseArgs preserves custom flags and ordering', () => {
 });
 
 // T3 Code's Pi driver launches its short-lived discovery probes as
-// `--mode rpc --no-session --offline`. omp has no --offline flag and exits
-// on sight, which starves T3's provider manifest of commands and skills
-// ("No skills found" in the $ menu). The shim must drop the flag while
-// keeping everything else T3 passes.
-test('parseArgs drops the T3 discovery --offline flag omp rejects', () => {
+// `--mode rpc --no-session --offline`. OMP either rejects --offline or
+// interprets it as a different provider setting.
+test('parseArgs drops the Pi discovery --offline hint', () => {
   const result = parseArgs(['--mode', 'rpc', '--no-session', '--offline']);
   assert.equal(result.action, 'proxy');
   assert.deepEqual(result.ompArgs, ['--mode', 'rpc-ui', '--no-session']);
@@ -51,6 +49,55 @@ test('parseArgs keeps --no-session when dropping --offline (discovery launch par
   assert.deepEqual(result.ompArgs, ['--mode', 'rpc-ui', '--no-session']);
 });
 
+// T3 Code 0.1.15 runs thread titles and branch names as a --no-tools RPC
+// session. omp 19.2.0+ rejects --no-tools combined with --extension, so the
+// shim adds nothing there: no policy extension, no prompt appendix, no tool
+// list, and no readiness probe.
+test('parseArgs adds nothing to a --no-tools launch (T3 text-generation shape)', () => {
+  const { ompArgs, delegation } = parseArgs(['--mode', 'rpc', '--no-session', '--offline', '--no-extensions', '--no-tools']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-session', '--no-extensions', '--no-tools']);
+  assert.equal(delegation.routingEnabled, false);
+});
+
+test('parseArgs refuses --no-tools with an explicit task tool while the model policy is active', () => {
+  process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = 'allowed';
+  process.env.OMPT3_SUBAGENT_DISALLOWED_MODELS = '';
+  try {
+    for (const argv of [
+      ['--no-tools', '--tools', 'read,task'],
+      ['--no-tools=true', '--tools', 'read,task'],
+      ['--no-tools', '--tools=read,task'],
+      // Every --tools flag counts, and padded names still name the tool.
+      ['--no-tools', '--tools', 'read', '--tools', 'bash,task'],
+      ['--no-tools', '--tools', 'read, task']
+    ]) {
+      assert.throws(() => parseArgs(argv), (err) =>
+        err.message.startsWith('--no-tools cannot enforce the subagent model policy:') &&
+        err.message.includes('Remove `task` from --tools or drop --no-tools'));
+    }
+  } finally {
+    process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = '';
+    process.env.OMPT3_SUBAGENT_DISALLOWED_MODELS = '';
+  }
+});
+
+test('parseArgs passes --no-tools --tools through unchanged when the model policy is off', () => {
+  const { ompArgs, delegation } = parseArgs(['--no-tools', '--tools', 'read,task']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-tools', '--tools', 'read,task']);
+  assert.equal(delegation.routingEnabled, false);
+});
+
+test('parseArgs preserves the --tools=<value> form on a --no-tools launch', () => {
+  const { ompArgs } = parseArgs(['--no-tools', '--tools=read,bash']);
+  assert.deepEqual(ompArgs, ['--mode', 'rpc-ui', '--no-tools', '--tools=read,bash']);
+});
+
+test('restricted launch preserves user text and rejects conflicting boolean flags', () => {
+  const args = ['--no-tools', '--append-system-prompt', 'USER RULE'];
+  assert.deepEqual(parseArgs(args).ompArgs, ['--mode', 'rpc-ui', ...args]);
+  assert.throws(() => parseArgs(['--no-tools=true', '--no-tools=false']), /Conflicting/);
+});
+
 test('parseArgs detects helper flags', () => {
   assert.equal(parseArgs(['--version']).action, 'version');
   assert.equal(parseArgs(['-v']).action, 'version');
@@ -59,7 +106,31 @@ test('parseArgs detects helper flags', () => {
   assert.equal(parseArgs(['--setup-symlink']).action, 'setup-symlink');
 });
 
-// --- Feature 002 US8: self-update subcommand ---
+// A helper flag answers and exits; combined with other arguments it would
+// swallow the launch the rest of the argv asked for, so the parse refuses.
+test('parseArgs refuses a helper flag combined with other arguments', () => {
+  for (const argv of [
+    ['--version', 'extra'],
+    ['extra', '--check'],
+    ['--mode', 'rpc', '--check'],
+    ['-v', '--session', 'abc'],
+    ['update', '--yes', '--check'],
+    ['--setup-symlink', '--setup-symlink', 'x']
+  ]) {
+    assert.throws(() => parseArgs(argv), (err) =>
+      err.message.includes('cannot be combined with other arguments')
+      && err.message.includes('run omp-t3'), `refused: ${argv.join(' ')}`);
+  }
+});
+
+test('parseArgs keeps lone and doubled helper flags, update, and plain launches working', () => {
+  assert.equal(parseArgs(['--check']).action, 'check');
+  assert.equal(parseArgs(['-v', '--help']).action, 'version');
+  assert.equal(parseArgs(['update', '--yes']).action, 'update');
+  assert.equal(parseArgs(['--mode', 'rpc']).action, 'proxy');
+});
+
+// --- Self-update subcommand ---
 
 test('parseArgs routes update (T3 provider maintenance form) to a no-op intent', () => {
   const plain = parseArgs(['update', '--self']);
