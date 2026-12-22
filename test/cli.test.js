@@ -9,6 +9,8 @@ const { parseArgs } = require('../src/cli.js');
 process.env.OMPT3_DELEGATE_TASKS = '0';
 process.env.OMPT3_SUBAGENT_ALLOWED_MODELS = '';
 process.env.OMPT3_SUBAGENT_DISALLOWED_MODELS = '';
+// Only the isolated cap tests should write concurrency overlays.
+delete process.env.OMPT3_MAX_SUBAGENTS;
 
 test('parseArgs rewrites --mode rpc to --mode rpc-ui', () => {
   const result = parseArgs(['--mode', 'rpc', '--session', 'abc-123']);
@@ -169,22 +171,38 @@ const os = require('node:os');
 const path = require('node:path');
 const { subagentOverlayPath, subagentCapArgs } = require('../src/cli.js');
 
-/** Runs fn with a temp XDG_CACHE_HOME and OMPT3_MAX_SUBAGENTS set/restored. */
+/** Runs a synchronous callback with a private cache and a temporary concurrency cap. */
 function withCapEnv(rawValue, fn) {
   const prevCache = process.env.XDG_CACHE_HOME;
   const prevCap = process.env.OMPT3_MAX_SUBAGENTS;
-  process.env.XDG_CACHE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-cap-'));
-  if (rawValue === undefined) delete process.env.OMPT3_MAX_SUBAGENTS;
-  else process.env.OMPT3_MAX_SUBAGENTS = rawValue;
+  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-cap-'));
   try {
+    process.env.XDG_CACHE_HOME = cache;
+    if (rawValue === undefined) delete process.env.OMPT3_MAX_SUBAGENTS;
+    else process.env.OMPT3_MAX_SUBAGENTS = rawValue;
     return fn();
   } finally {
     if (prevCache === undefined) delete process.env.XDG_CACHE_HOME;
     else process.env.XDG_CACHE_HOME = prevCache;
     if (prevCap === undefined) delete process.env.OMPT3_MAX_SUBAGENTS;
     else process.env.OMPT3_MAX_SUBAGENTS = prevCap;
+    fs.rmSync(cache, { recursive: true, force: true });
   }
 }
+
+test('withCapEnv removes its cache and restores the environment when a test throws', () => {
+  const prevCache = process.env.XDG_CACHE_HOME;
+  const prevCap = process.env.OMPT3_MAX_SUBAGENTS;
+  let cache;
+  assert.throws(() => withCapEnv('2', () => {
+    cache = process.env.XDG_CACHE_HOME;
+    subagentCapArgs('2');
+    throw new Error('fixture failure');
+  }), /fixture failure/);
+  assert.equal(process.env.XDG_CACHE_HOME, prevCache);
+  assert.equal(process.env.OMPT3_MAX_SUBAGENTS, prevCap);
+  assert.equal(fs.existsSync(cache), false);
+});
 
 test('subagentCapArgs: no env var injects nothing (default launch stays byte-identical)', () => {
   assert.deepEqual(withCapEnv(undefined, () => subagentCapArgs(undefined)), []);
@@ -194,7 +212,7 @@ test('subagentCapArgs: no env var injects nothing (default launch stays byte-ide
 });
 
 test('subagentCapArgs: valid value writes the task.maxConcurrency overlay and injects --config', () => {
-  withCapEnv('2', () => {
+  const cache = withCapEnv('2', () => {
     const args = subagentCapArgs('2');
     const overlayPath = subagentOverlayPath(2);
     assert.deepEqual(args, ['--config', overlayPath]);
@@ -203,7 +221,9 @@ test('subagentCapArgs: valid value writes the task.maxConcurrency overlay and in
     // carries the injected overlay after the mode rewrite.
     const argv = parseArgs(['--mode', 'rpc']).ompArgs;
     assert.deepEqual(argv, ['--mode', 'rpc-ui', '--config', overlayPath]);
+    return process.env.XDG_CACHE_HOME;
   });
+  assert.equal(fs.existsSync(cache), false);
 });
 
 test('subagentCapArgs: non-decimal and padded values are rejected (plain positive integer only)', () => {
@@ -228,26 +248,19 @@ test('subagentCapArgs: invalid value warns on stderr with the value sanitized', 
 });
 
 test('subagentCapArgs: unwritable cache dir warns and launches without the cap', () => {
-  // Point XDG_CACHE_HOME at a FILE: creating <file>/omp-t3/ must fail
-  // (ENOTDIR), exercising the availability-over-enforcement path.
-  const blocker = path.join(os.tmpdir(), `ompt3-blocker-${process.pid}`);
-  fs.writeFileSync(blocker, 'x');
-  const prevCache = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = blocker;
-  const prevCap = process.env.OMPT3_MAX_SUBAGENTS;
-  process.env.OMPT3_MAX_SUBAGENTS = '2';
   const original = console.error;
   const seen = [];
   console.error = (...a) => seen.push(a.join(' '));
   try {
-    assert.deepEqual(subagentCapArgs('2'), [], 'no injection when the overlay cannot be written');
+    withCapEnv('2', () => {
+      // Creating <file>/omp-t3/ must fail with ENOTDIR.
+      const blocker = path.join(process.env.XDG_CACHE_HOME, 'blocker');
+      fs.writeFileSync(blocker, 'x');
+      process.env.XDG_CACHE_HOME = blocker;
+      assert.deepEqual(subagentCapArgs('2'), [], 'no injection when the overlay cannot be written');
+    });
   } finally {
     console.error = original;
-    if (prevCache === undefined) delete process.env.XDG_CACHE_HOME;
-    else process.env.XDG_CACHE_HOME = prevCache;
-    if (prevCap === undefined) delete process.env.OMPT3_MAX_SUBAGENTS;
-    else process.env.OMPT3_MAX_SUBAGENTS = prevCap;
-    fs.rmSync(blocker, { force: true });
   }
   assert.equal(seen.length, 1, 'failure surfaced on stderr, never a crash');
   assert.ok(seen[0].includes('launching without the cap'));

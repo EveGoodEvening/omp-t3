@@ -7,10 +7,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { detectInstallChannel, channelUpdateCommand, updateSelf } = require('../src/updater.js');
 
-const NPM_ROOT = path.join(os.tmpdir(), 'fake-npm-global', 'lib', 'node_modules');
+const FIXTURE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-updater-'));
+test.after(() => fs.rmSync(FIXTURE_ROOT, { recursive: true, force: true }));
+const NPM_ROOT = path.join(FIXTURE_ROOT, 'fake-npm-global', 'lib', 'node_modules');
 
 test('US8: checkout installs are guidance-only, never an error', () => {
-  const checkout = path.join(os.tmpdir(), 'omp-t3-checkout-test', 'bin', 'omp-t3.js');
+  const checkout = path.join(FIXTURE_ROOT, 'checkout', 'bin', 'omp-t3.js');
   const info = detectInstallChannel({ execPath: checkout, npmGlobalRoot: NPM_ROOT });
   assert.equal(info.channel, 'checkout');
   assert.equal(info.realpath, checkout);
@@ -33,19 +35,17 @@ test('US8: npm-global installs detect the npm channel', () => {
 test('US8: an unresolvable $HOMEBREW_PREFIX still matches literal paths', () => {
   // Env var pointing at a path that does not exist: realpath resolution must
   // fall back to the literal string, not throw the prefix away.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ompt3-updater-'));
-  const target = path.join(dir, 'bin', 'omp-t3.js');
+  const target = path.join(FIXTURE_ROOT, 'bin', 'omp-t3.js');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, '// fake\n');
   const original = process.env.HOMEBREW_PREFIX;
-  process.env.HOMEBREW_PREFIX = path.join(dir, 'nonexistent-prefix');
+  process.env.HOMEBREW_PREFIX = path.join(FIXTURE_ROOT, 'nonexistent-prefix');
   try {
-    const info = detectInstallChannel({ execPath: target, npmGlobalRoot: null });
+    const info = detectInstallChannel({ execPath: target, npmGlobalRoot: NPM_ROOT });
     assert.equal(info.channel, 'checkout');
   } finally {
     if (original === undefined) delete process.env.HOMEBREW_PREFIX;
     else process.env.HOMEBREW_PREFIX = original;
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -58,7 +58,7 @@ test('US8: homebrew installs detect the brew channel without consulting npm', ()
 });
 
 test('US8: $HOMEBREW_PREFIX counts as a brew prefix', () => {
-  const prefix = path.join(os.tmpdir(), 'fake-homebrew');
+  const prefix = path.join(FIXTURE_ROOT, 'fake-homebrew');
   fs.mkdirSync(path.join(prefix, 'bin'), { recursive: true });
   const target = path.join(prefix, 'bin', 'omp-t3.js');
   fs.writeFileSync(target, '// fake\n');
@@ -71,13 +71,12 @@ test('US8: $HOMEBREW_PREFIX counts as a brew prefix', () => {
   } finally {
     if (original === undefined) delete process.env.HOMEBREW_PREFIX;
     else process.env.HOMEBREW_PREFIX = original;
-    fs.rmSync(path.join(prefix, 'bin'), { recursive: true, force: true });
   }
 });
 
 test('US8: default update [--self] is a successful no-op with manual guidance', () => {
   const result = updateSelf({
-    execPath: path.join(os.tmpdir(), 'checkout', 'omp-t3.js'),
+    execPath: path.join(FIXTURE_ROOT, 'checkout', 'omp-t3.js'),
     npmGlobalRoot: NPM_ROOT
   });
   assert.equal(result.exitCode, 0, 'T3 provider maintenance treats failures as WARN; no-op must exit 0');
@@ -91,7 +90,7 @@ test('US8: default update [--self] is a successful no-op with manual guidance', 
 test('US8: --yes opt-in still stays advisory for a bare checkout', () => {
   const result = updateSelf({
     run: true,
-    execPath: path.join(os.tmpdir(), 'checkout2', 'omp-t3.js'),
+    execPath: path.join(FIXTURE_ROOT, 'checkout2', 'omp-t3.js'),
     npmGlobalRoot: NPM_ROOT
   });
   assert.equal(result.exitCode, 0);
